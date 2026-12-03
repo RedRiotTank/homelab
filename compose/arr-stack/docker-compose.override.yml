@@ -1,0 +1,32 @@
+version: "3.8"
+
+services:
+  qbittorrent:
+    networks:
+      - arr_net
+      - monitoring
+      - proxy_net
+    labels:
+      logging_jobname: "torrent"
+      logging: "qbittorrent"
+
+  sonarr:
+    networks:
+      - arr_net
+      - proxy_net
+
+  prowlarr:
+    networks:
+      - arr_net
+      - proxy_net
+
+  kitsunarr:
+    networks:
+      - arr_net
+      - proxy_net
+
+networks:
+  monitoring:
+    external: true
+  proxy_net:
+    external: true

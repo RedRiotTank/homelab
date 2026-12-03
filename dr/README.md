@@ -81,3 +81,14 @@ runtime. No contienen secretos.
   parametrizados; las imágenes locales se cargan desde `/opt/dr/images/cache`.
 - `controller/drctl`: `images export/load` y `stage --dry-run/--keep/--cleanup`.
 - El perfil real de nodo vive en `/opt/dr/nodes/<node>.yml`; no se commitea.
+
+Notas operativas del staging:
+
+- El target se aprovisiona con un seed NoCloud FAT16 (`CIDATA`) como disco
+  virtio; el ISO de `cloud-localds` queda solo como artefacto.
+- La red del target se configura con `match: en*` sin `set-name`, para evitar
+  que `systemd-networkd-wait-online` bloquee el primer arranque.
+- El caché de imágenes se exporta completo para `drill-core` y permite un
+  restore sin pulls de registro.
+- Los informes de `/opt/dr/reports/stage-*.json` incluyen tiempos por fase y
+  por paso, además del resultado de los smoke tests.

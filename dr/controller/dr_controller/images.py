@@ -149,19 +149,29 @@ def export_images(
                     f"image {entry.image} is not present locally: {inspect.stderr.strip()}"
                 )
             image_id = inspect.stdout.strip().splitlines()[-1] if inspect.stdout else ""
-            completed = runner.run(
-                ["docker", "save", "-o", str(out), entry.image], timeout=1800
+            unchanged = (
+                bool(entry.path)
+                and Path(entry.path).exists()
+                and entry.image_id == image_id
+                and bool(entry.sha256)
+                and entry.size_bytes == Path(entry.path).stat().st_size
             )
-            if completed.returncode != 0:
-                raise RuntimeError(
-                    f"docker save failed for {entry.image}: {completed.stderr.strip()}"
+            if unchanged:
+                logger.info("image %s unchanged; keeping %s", entry.image, entry.path)
+            else:
+                completed = runner.run(
+                    ["docker", "save", "-o", str(out), entry.image], timeout=1800
                 )
-            entry.path = str(out)
-            entry.image_id = image_id
-            entry.sha256 = _sha256(out)
-            entry.size_bytes = out.stat().st_size
-            entry.exported_at = datetime.now(timezone.utc).isoformat()
-            entry.digest = ""
+                if completed.returncode != 0:
+                    raise RuntimeError(
+                        f"docker save failed for {entry.image}: {completed.stderr.strip()}"
+                    )
+                entry.path = str(out)
+                entry.image_id = image_id
+                entry.sha256 = _sha256(out)
+                entry.size_bytes = out.stat().st_size
+                entry.exported_at = datetime.now(timezone.utc).isoformat()
+                entry.digest = ""
         exported.append(
             {
                 "name": entry.name,

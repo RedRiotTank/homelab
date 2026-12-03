@@ -1,6 +1,6 @@
 services:
   web-portfolio:
-    image: ${PORTFOLIO_IMAGE:-nginx:alpine}
+    image: ${PORTFOLIO_IMAGE:-nginx:latest}
     container_name: ${PORTFOLIO_CONTAINER_NAME:-portfolio-web}
     restart: unless-stopped
     ports:

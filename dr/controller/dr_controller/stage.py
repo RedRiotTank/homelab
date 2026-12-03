@@ -13,12 +13,15 @@ import logging
 import os
 import shlex
 import subprocess
+import tempfile
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .nocloud import build_seed_image
 from .stage_runner import (
     CommandRunner,
     LocalRunner,
@@ -71,6 +74,9 @@ class StageResult:
     report_json: str = ""
     report_md: str = ""
     status: str = "planned"
+    phase_durations: dict[str, float] = field(default_factory=dict)
+    failed_step: str = ""
+    error: str = ""
 
 
 class StageManager:
@@ -166,6 +172,16 @@ class StageManager:
     def hypervisor_ssh(self) -> SshTarget:
         return self._ssh_target(self.hypervisor)
 
+    @staticmethod
+    def _rsync_ssh(target: SshTarget) -> str:
+        command = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+        if target.identity_file:
+            command += ["-i", target.identity_file]
+        if target.known_hosts:
+            command += ["-o", f"UserKnownHostsFile={target.known_hosts}"]
+        command += ["-p", str(target.port)]
+        return " ".join(command)
+
     def _repo(self) -> dict[str, Any]:
         for repo in self.backup.get("repos") or []:
             if repo.get("id") == self.repo_id:
@@ -240,11 +256,35 @@ class StageManager:
         if provider == "libvirt":
             self._add(
                 "provision",
+                "copy-cloud-init",
+                "local",
+                [
+                    "rsync",
+                    "-a",
+                    "--mkpath",
+                    "-e",
+                    self._rsync_ssh(self.hypervisor_ssh),
+                    f"{self._cloud_init_dir().rstrip('/')}/",
+                    f"{self.hypervisor_ssh.destination}:"
+                    f"{str((hypervisor.get('cloud_init_dir') or '/var/lib/libvirt/images/cloud-init')).rstrip('/')}/",
+                ],
+                mutating=True,
+                description="Copy the NoCloud seed image to the hypervisor",
+            )
+            self._add(
+                "provision",
                 "provision-vm",
                 "hypervisor",
-                self._libvirt_argv(),
+                self._provision_argv(),
                 mutating=True,
                 description="Create the clean VM with virt-install/cloud-init",
+            )
+            self._add(
+                "provision",
+                "wait-target-ssh",
+                "local",
+                self._wait_ssh_argv(),
+                description="Wait until the VM answers SSH with the staging key",
             )
         else:
             self._add(
@@ -262,6 +302,29 @@ class StageManager:
         )
         self._add(
             "bootstrap",
+            "cloud-init-finish",
+            "target",
+            ["sudo", "-n", "bash", "-c", "cloud-init status --wait || true; cloud-init status"],
+            description="Wait for cloud-init to finish before restoring",
+        )
+        self._add(
+            "bootstrap",
+            "configure-dns",
+            "target",
+            ["sudo", "-n", "bash", "-c", self._dns_config_script()],
+            mutating=True,
+            description="Disable the systemd DNS stub so AdGuard can bind :53",
+        )
+        self._add(
+            "bootstrap",
+            "install-docker",
+            "target",
+            ["sudo", "-n", "bash", "-c", self._docker_install_script()],
+            mutating=True,
+            description="Install Docker Engine + compose plugin if missing",
+        )
+        self._add(
+            "bootstrap",
             "install-packages",
             "target",
             [
@@ -275,6 +338,21 @@ class StageManager:
                 *bootstrap_packages,
             ],
             mutating=True,
+        )
+        bootstrap_cfg = self.data.get("spec", {}).get("bootstrap") or {}
+        networks = [
+            str(item.get("name"))
+            for item in (bootstrap_cfg.get("networks") or [])
+            if item.get("name")
+        ]
+        volumes = [str(item) for item in (bootstrap_cfg.get("external_volumes") or [])]
+        self._add(
+            "bootstrap",
+            "create-docker-assets",
+            "target",
+            ["sudo", "-n", "bash", "-c", self._docker_assets_script(networks, volumes)],
+            mutating=True,
+            description="Create external networks and volumes required by compose",
         )
         self._add(
             "bootstrap",
@@ -291,6 +369,11 @@ class StageManager:
                 "rsync",
                 "-a",
                 "--delete",
+                "--mkpath",
+                "--exclude",
+                ".git",
+                "-e",
+                self._rsync_ssh(self.target_ssh),
                 f"{self.repo_dir.rstrip('/')}/",
                 f"{self.target_ssh.destination}:{target_repo.rstrip('/')}/",
             ],
@@ -304,7 +387,17 @@ class StageManager:
             "secrets",
             "create-secret-dir",
             "target",
-            ["sudo", "-n", "install", "-d", "-m", "0700", secret_dir],
+            [
+                "sudo",
+                "-n",
+                "install",
+                "-d",
+                "-o",
+                self.target_ssh.user,
+                "-m",
+                "0700",
+                secret_dir,
+            ],
             mutating=True,
         )
         for secret_name in ("rclone.conf", "restic-password"):
@@ -316,6 +409,8 @@ class StageManager:
                 [
                     "rsync",
                     "-a",
+                    "-e",
+                    self._rsync_ssh(self.target_ssh),
                     source_secret,
                     f"{self.target_ssh.destination}:{secret_dir}/{secret_name}",
                 ],
@@ -323,27 +418,33 @@ class StageManager:
             )
 
         # Restore core.
+        restic_args = [
+            "sudo",
+            "-n",
+            "env",
+            f"RCLONE_CONFIG={secret_dir}/rclone.conf",
+            "restic",
+            "-r",
+            repo_uri,
+            "restore",
+            snapshot,
+        ]
+        snapshot_path = str(self.stage_cfg.get("snapshot_path") or "")
+        if snapshot_path:
+            restic_args += ["--path", snapshot_path]
+        restic_args += [
+            "--target",
+            f"{stage_dir}/core",
+            "--verify",
+            "--no-lock",
+            "--password-file",
+            f"{secret_dir}/restic-password",
+        ]
         self._add(
             "restore",
             "restore-core",
             "target",
-            [
-                "sudo",
-                "-n",
-                "env",
-                f"RCLONE_CONFIG={secret_dir}/rclone.conf",
-                "restic",
-                "-r",
-                repo_uri,
-                "restore",
-                snapshot,
-                "--target",
-                f"{stage_dir}/core",
-                "--verify",
-                "--no-lock",
-                "--password-file",
-                f"{secret_dir}/restic-password",
-            ],
+            restic_args,
             mutating=True,
             description=f"Restore {self.repo_id} {snapshot} with verification",
         )
@@ -363,9 +464,53 @@ class StageManager:
         )
         self._add(
             "restore",
+            "restore-opt-data",
+            "target",
+            [
+                "sudo",
+                "-n",
+                "bash",
+                "-c",
+                "set -e; "
+                f"src={shlex.quote(stage_dir)}/core/backup/opt; "
+                "[ -d \"$src\" ] || exit 0; "
+                "rsync -a --exclude '/dr/' \"$src/\" /opt/",
+            ],
+            mutating=True,
+            description="Restore bind-mounted application data under /opt",
+        )
+        self._add(
+            "restore",
             "copy-stack-envs",
             "target",
-            ["sudo", "-n", "bash", "-c", self._stack_env_script(stage_dir, target_repo)],
+            [
+                "sudo",
+                "-n",
+                "bash",
+                "-c",
+                self._stack_env_script(
+                    stage_dir,
+                    target_repo,
+                    self._env_pairs(stage_dir, target_repo),
+                ),
+            ],
+            mutating=True,
+        )
+        self._add(
+            "restore",
+            "create-image-cache-dir",
+            "target",
+            [
+                "sudo",
+                "-n",
+                "install",
+                "-d",
+                "-o",
+                self.target_ssh.user,
+                "-m",
+                "0755",
+                "/opt/dr/images/cache",
+            ],
             mutating=True,
         )
         self._add(
@@ -375,6 +520,9 @@ class StageManager:
             [
                 "rsync",
                 "-a",
+                "--mkpath",
+                "-e",
+                self._rsync_ssh(self.target_ssh),
                 "/opt/dr/images/cache/",
                 f"{self.target_ssh.destination}:/opt/dr/images/cache/",
             ],
@@ -400,17 +548,22 @@ class StageManager:
         # SQLite dumps are copied to their runtime paths and integrity-checked.
         sqlite_targets = self.restore.get("sqlite_targets") or {}
         if sqlite_targets:
-            pairs = ";".join(
+            pairs = " ".join(
                 f"{name}:{target}" for name, target in sqlite_targets.items()
             )
             sqlite_script = (
                 "set -e; "
                 f"src={shlex.quote(stage_dir + '/core/data/dbdumps/sqlite')}; "
-                f"for pair in {shlex.quote(pairs)}; do "
+                f"for pair in {pairs}; do "
                 "name=${pair%%:*}; target=${pair#*:}; "
                 "mkdir -p \"$(dirname \\\"$target\\\")\"; "
+                "rm -f \"$target-wal\" \"$target-shm\" \"$target-journal\"; "
                 "cp \"$src/$name.sqlite\" \"$target\"; "
-                "sqlite3 \"$target\" 'PRAGMA integrity_check;' >/dev/null; "
+                "out=$(sqlite3 \"$target\" 'PRAGMA integrity_check;' 2>&1) || { "
+                "echo \"sqlite integrity check failed for $name ($target): $out\" >&2; exit 1; }; "
+                "[ \"$out\" = \"ok\" ] || { "
+                "echo \"sqlite integrity check returned '$out' for $name ($target)\" >&2; exit 1; }; "
+                "echo \"sqlite-ok $name\"; "
                 "done"
             )
             self._add(
@@ -418,20 +571,6 @@ class StageManager:
                 "import-sqlite",
                 "target",
                 ["sudo", "-n", "bash", "-c", sqlite_script],
-                mutating=True,
-            )
-
-        # Database imports from the local profile.
-        for index, item in enumerate(self.restore.get("db_imports") or []):
-            name = str(item.get("name") or f"db-{index}")
-            command = item.get("command")
-            if not command:
-                continue
-            self._add(
-                "databases",
-                f"import-{name}",
-                "target",
-                ["sudo", "-n", "bash", "-c", str(command)],
                 mutating=True,
             )
 
@@ -443,9 +582,17 @@ class StageManager:
             if not source_path or source_path.startswith("/"):
                 continue
             compose_files = service.get("compose_files") or ["docker-compose.yml"]
-            compose_args = ["docker", "compose"]
-            if service.get("env_file"):
-                compose_args += ["--env-file", str(service["env_file"])]
+            compose_args = [
+                "docker",
+                "compose",
+                "--project-directory",
+                f"{target_repo.rstrip('/')}/{source_path}",
+            ]
+            env_file = str(service.get("env_file") or "")
+            if env_file:
+                if not env_file.startswith("/"):
+                    env_file = f"{target_repo.rstrip('/')}/{env_file}"
+                compose_args += ["--env-file", env_file]
             for compose_file in compose_files:
                 compose_args += ["-f", f"{target_repo.rstrip('/')}/{source_path}/{compose_file}"]
             compose_args += ["up", "-d"]
@@ -457,6 +604,28 @@ class StageManager:
                 mutating=True,
             )
 
+        # Container database imports run after their stacks are up. The dump is
+        # streamed into the container so nothing is written to the repo.
+        for index, item in enumerate(self.restore.get("db_imports") or []):
+            name = str(item.get("name") or f"db-{index}")
+            command = item.get("command")
+            if not command:
+                continue
+            self._add(
+                "databases",
+                f"wait-{name}",
+                "target",
+                ["sudo", "-n", "bash", "-c", self._wait_container_script(item)],
+                description=f"Wait for {item.get('container')} to accept connections",
+            )
+            self._add(
+                "databases",
+                f"import-{name}",
+                "target",
+                ["sudo", "-n", "bash", "-c", self._db_import_script(item, stage_dir)],
+                mutating=True,
+            )
+
         # HTTP smoke tests that are explicitly local to the target.
         for test in self.validation.get("automated") or []:
             if test.get("type") != "http-local":
@@ -464,72 +633,345 @@ class StageManager:
             url = str(test.get("url", ""))
             if not url:
                 continue
+            smoke_script = (
+                "for i in $(seq 1 24); do "
+                f"curl -fsS --max-time 5 {shlex.quote(url)} >/dev/null 2>&1 && exit 0; "
+                f"echo \"waiting for {url} ($i/24)\" >&2; "
+                "sleep 5; done; "
+                f"curl -fsS --max-time 5 {shlex.quote(url)}"
+            )
             self._add(
                 "smoke",
                 f"smoke-{test.get('name', 'http')}",
                 "target",
-                ["curl", "-fsS", "--max-time", "10", url],
+                ["bash", "-lc", smoke_script],
                 description=str(test.get("title") or test.get("name") or url),
             )
 
-        # Cleanup or keep.
+        # Cleanup or keep. Destroy the VM before restarting hypervisor services
+        # so Jellyfin is not competing for memory with a dying guest.
         if self.cleanup:
-            for service in reversed(jellyfin_services):
-                self._add(
-                    "cleanup",
-                    f"start-{service}",
-                    "hypervisor",
-                    ["docker", "start", service],
-                    mutating=True,
-                )
             if provider == "libvirt":
                 self._add(
                     "cleanup",
                     "destroy-vm",
                     "hypervisor",
-                    ["virsh", "destroy", self._vm_name()],
+                    ["bash", "-lc", self._destroy_vm_script()],
+                    mutating=True,
+                )
+            for service in reversed(jellyfin_services):
+                self._add(
+                    "cleanup",
+                    f"start-{service}",
+                    "hypervisor",
+                    ["bash", "-lc", self._start_service_script(service)],
                     mutating=True,
                 )
                 self._add(
                     "cleanup",
-                    "undefine-vm",
+                    f"verify-{service}",
                     "hypervisor",
-                    ["virsh", "undefine", self._vm_name(), "--remove-all-storage"],
-                    mutating=True,
+                    ["bash", "-lc", self._verify_service_script(service)],
                 )
         return self.steps
 
     def _vm_name(self) -> str:
         return str(self.target.get("vm_name") or self.target.get("hostname") or "dr-target")
 
-    def _libvirt_argv(self) -> list[str]:
-        """Return a conservative virt-install command; real values live in /opt/dr."""
+    # -- cloud-init seed --------------------------------------------------
+    def _cloud_init_dir(self) -> str:
+        return os.path.join(tempfile.gettempdir(), f"dr-cloud-init-{self.stage_id}")
+
+    def _cloud_init_files(self) -> dict[str, bytes]:
+        target = self.target
+        network = target.get("network") or {}
+        lan_ip = str(network.get("lan_ip") or "")
+        prefix = int(network.get("prefix", 24))
+        gateway = str(network.get("gateway") or "")
+        dns = network.get("dns") or []
+        if isinstance(dns, str):
+            dns = [dns]
+        dns_list = ", ".join(str(item) for item in dns)
+        hostname = str(target.get("hostname") or self._vm_name()).lower()
+        ssh_user = self.target_ssh.user
+        pubkey_file = str(
+            self.stage_cfg.get("target_ssh_public_key")
+            or "/opt/dr/secrets/ssh/id_ed25519_target.pub"
+        )
+        try:
+            pubkey = Path(pubkey_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise StageError(f"cannot read target SSH public key: {exc}") from exc
+        user_data = (
+            "#cloud-config\n"
+            f"hostname: {hostname}\n"
+            "manage_etc_hosts: true\n"
+            "users:\n"
+            "  - default\n"
+            f"  - name: {ssh_user}\n"
+            "    sudo: ALL=(ALL) NOPASSWD:ALL\n"
+            "    shell: /bin/bash\n"
+            "    lock_passwd: true\n"
+            "    ssh_authorized_keys:\n"
+            f"      - {pubkey}\n"
+            "ssh_pwauth: false\n"
+            "package_update: true\n"
+            "packages:\n"
+            "  - qemu-guest-agent\n"
+            "runcmd:\n"
+            "  - systemctl enable --now qemu-guest-agent\n"
+        )
+        network_config = (
+            "version: 2\n"
+            "renderer: networkd\n"
+            "ethernets:\n"
+            "  primary:\n"
+            '    match:\n'
+            '      name: "en*"\n'
+            "    dhcp4: false\n"
+            f"    addresses: [{lan_ip}/{prefix}]\n"
+            "    routes:\n"
+            "      - to: default\n"
+            f"        via: {gateway}\n"
+            "    nameservers:\n"
+            f"      addresses: [{dns_list}]\n"
+        )
+        meta_data = f"instance-id: {self._vm_name()}\nlocal-hostname: {hostname}\n"
+        return {
+            "user-data": user_data.encode(),
+            "network-config": network_config.encode(),
+            "meta-data": meta_data.encode(),
+        }
+
+    def _prepare_cloud_init(self) -> None:
+        directory = Path(self._cloud_init_dir())
+        directory.mkdir(parents=True, exist_ok=True)
+        files = self._cloud_init_files()
+        for name, content in files.items():
+            (directory / name).write_bytes(content)
+            (directory / name).chmod(0o644)
+        seed = directory / "seed.img"
+        build_seed_image(str(seed), files)
+        seed.chmod(0o644)
+        (directory / "README.txt").write_text(
+            "NoCloud seed generated by drctl stage.\n"
+            "seed.img is a FAT16 image labelled CIDATA and is the artifact\n"
+            "attached to the staging VM. The loose files are for auditing.\n",
+            encoding="utf-8",
+        )
+
+    # -- provisioning -----------------------------------------------------
+    def _provision_argv(self) -> list[str]:
+        return ["bash", "-lc", self._provision_script()]
+
+    def _provision_script(self) -> str:
+        """Render a self-contained, idempotent libvirt provisioning script."""
         target = self.target
         hypervisor = self.hypervisor
+        name = self._vm_name()
         base_image = str(hypervisor.get("base_image") or "")
         disk = str(hypervisor.get("disk_path") or "")
-        cloud_init = str(hypervisor.get("cloud_init_iso") or "")
-        return [
-            "virt-install",
-            "--name",
-            self._vm_name(),
-            "--memory",
-            str(target.get("resources", {}).get("memory_gb", 10) * 1024),
-            "--vcpus",
-            str(target.get("resources", {}).get("vcpu", 4)),
-            "--disk",
-            f"path={disk},size={target.get('resources', {}).get('root_disk_gb', 80)},format=qcow2",
-            "--import",
-            "--disk",
-            f"path={base_image},device=disk,readonly=on",
-            "--disk",
-            f"path={cloud_init},device=cdrom",
-            "--network",
-            f"bridge={str((target.get('network') or {}).get('bridge') or 'default')},model=virtio",
-            "--graphics",
-            "none",
-            "--noautoconsole",
+        iso = str(hypervisor.get("cloud_init_iso") or "")
+        resources = target.get("resources") or {}
+        memory = int(resources.get("memory_gb", 10)) * 1024
+        vcpus = int(resources.get("vcpu", 4))
+        root_disk = int(resources.get("root_disk_gb", 80))
+        network = target.get("network") or {}
+        bridge = str(network.get("bridge") or "default")
+        ci_dir = str(hypervisor.get("cloud_init_dir") or os.path.dirname(iso) or "/var/lib/libvirt/images/cloud-init")
+        base_dst = f"{os.path.dirname(disk)}/base-{os.path.basename(base_image)}"
+        # The QEMU user must be able to read base image, seed and disk. Assets
+        # therefore live in the libvirt image directory, not under 0700 /opt/dr.
+        # The seed is a FAT16 image labelled CIDATA attached as a virtio disk:
+        # NoCloud via CD-ROM is not detected by ds-identify on this hypervisor.
+        return f"""set -euo pipefail
+NAME={shlex.quote(name)}
+BASE_SRC={shlex.quote(base_image)}
+BASE_DST={shlex.quote(base_dst)}
+DISK={shlex.quote(disk)}
+ISO={shlex.quote(iso)}
+CI_DIR={shlex.quote(ci_dir)}
+SEED="$CI_DIR/seed.img"
+mkdir -p "$(dirname "$DISK")" "$CI_DIR"
+chmod 0755 "$(dirname "$DISK")" "$CI_DIR"
+[ -f "$SEED" ] || {{ echo "missing NoCloud seed $SEED" >&2; exit 1; }}
+chmod 0644 "$SEED"
+if virsh -c qemu:///system dominfo "$NAME" >/dev/null 2>&1; then
+  echo "VM $NAME already exists; skipping provisioning"
+  exit 0
+fi
+[ -f "$BASE_DST" ] || cp --reflink=auto "$BASE_SRC" "$BASE_DST"
+chmod 0644 "$BASE_DST" 2>/dev/null || true
+# Keep a cloud-localds ISO as an audit artifact when the tool is available.
+if command -v cloud-localds >/dev/null 2>&1 && [ -f "$CI_DIR/user-data" ] && [ -f "$CI_DIR/meta-data" ]; then
+  cloud-localds --network-config="$CI_DIR/network-config" "$ISO" "$CI_DIR/user-data" "$CI_DIR/meta-data" || true
+  chmod 0644 "$ISO" 2>/dev/null || true
+fi
+[ -f "$DISK" ] || qemu-img create -f qcow2 -F qcow2 -b "$BASE_DST" "$DISK" {root_disk}G
+chmod 0644 "$DISK" 2>/dev/null || true
+virt-install --connect qemu:///system \
+  --name "$NAME" \
+  --memory {memory} \
+  --vcpus {vcpus} \
+  --disk "path=$DISK,format=qcow2,bus=virtio" \
+  --disk "path=$SEED,device=disk,bus=virtio,readonly=on,format=raw" \
+  --import \
+  --network "bridge={bridge},model=virtio" \
+  --os-variant debian12 \
+  --graphics none \
+  --noautoconsole
+"""
+
+    def _wait_ssh_argv(self) -> list[str]:
+        target = self.target_ssh
+        known_hosts = target.known_hosts or "/opt/dr/secrets/ssh/known_hosts"
+        options = [
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            f"UserKnownHostsFile={known_hosts}",
         ]
+        if target.identity_file:
+            options += ["-i", target.identity_file]
+        ssh_cmd = "ssh " + " ".join(shlex.quote(part) for part in options)
+        ssh_cmd += f" -p {target.port} {shlex.quote(target.destination)} true"
+        return [
+            "bash",
+            "-lc",
+            f"set -e; ssh-keygen -R {shlex.quote(target.host)} -f "
+            f"{shlex.quote(known_hosts)} >/dev/null 2>&1 || true; "
+            "for i in $(seq 1 120); do "
+            f"if {ssh_cmd} >/dev/null 2>&1; then exit 0; fi; sleep 5; done; "
+            f"echo 'target {target.host} did not answer SSH in 600s' >&2; exit 1",
+        ]
+
+    def _dns_config_script(self) -> str:
+        network = self.target.get("network") or {}
+        dns = network.get("dns") or []
+        if isinstance(dns, str):
+            dns = [dns]
+        servers = [str(item) for item in dns] or ["1.1.1.1"]
+        if "1.1.1.1" not in servers:
+            servers.append("1.1.1.1")
+        lines = "".join(f"nameserver {server}\\n" for server in servers)
+        return (
+            "set -e; "
+            "systemctl disable --now systemd-resolved >/dev/null 2>&1 || true; "
+            "rm -f /etc/resolv.conf; "
+            f"printf {shlex.quote(lines)} > /etc/resolv.conf; "
+            "chmod 0644 /etc/resolv.conf"
+        )
+
+    @staticmethod
+    def _docker_install_script() -> str:
+        return (
+            "set -e; "
+            "if ! command -v docker >/dev/null 2>&1 || "
+            "! docker compose version >/dev/null 2>&1; then "
+            "install -m 0755 -d /etc/apt/keyrings; "
+            "curl -fsSL https://download.docker.com/linux/debian/gpg "
+            "-o /etc/apt/keyrings/docker.asc; "
+            "chmod a+r /etc/apt/keyrings/docker.asc; "
+            ". /etc/os-release; "
+            "echo \"deb [arch=$(dpkg --print-architecture) "
+            "signed-by=/etc/apt/keyrings/docker.asc] "
+            "https://download.docker.com/linux/debian "
+            "${VERSION_CODENAME} stable\" > /etc/apt/sources.list.d/docker.list; "
+            "apt-get update -qq; "
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y "
+            "docker-ce docker-ce-cli containerd.io docker-compose-plugin; "
+            "fi; "
+            "systemctl enable --now docker"
+        )
+
+    def _destroy_vm_script(self) -> str:
+        name = self._vm_name()
+        disk = str(self.hypervisor.get("disk_path") or "")
+        return (
+            "set -u; "
+            f"virsh -c qemu:///system destroy {shlex.quote(name)} >/dev/null 2>&1 || true; "
+            f"virsh -c qemu:///system undefine {shlex.quote(name)} --nvram "
+            "--remove-all-storage >/dev/null 2>&1 || "
+            f"virsh -c qemu:///system undefine {shlex.quote(name)} --nvram "
+            ">/dev/null 2>&1 || true; "
+            f"[ -n {shlex.quote(disk)} ] && rm -f {shlex.quote(disk)} || true"
+        )
+
+    @staticmethod
+    def _docker_assets_script(networks: list[str], volumes: list[str]) -> str:
+        parts = ["set -e;"]
+        for network in networks:
+            parts.append(
+                f"docker network inspect {shlex.quote(network)} >/dev/null 2>&1 || "
+                f"docker network create {shlex.quote(network)} >/dev/null;"
+            )
+        for volume in volumes:
+            parts.append(f"docker volume create {shlex.quote(volume)} >/dev/null;")
+        return " ".join(parts)
+
+    @staticmethod
+    def _start_service_script(service: str) -> str:
+        return f"set -e; docker start {shlex.quote(service)} >/dev/null"
+
+    @staticmethod
+    def _verify_service_script(service: str) -> str:
+        return (
+            "i=0; while [ \"$i\" -lt 180 ]; do "
+            "if curl -fsS --max-time 3 "
+            "http://127.0.0.1:8096/health >/dev/null 2>&1; then "
+            f"echo {shlex.quote(service + ' healthy')}; exit 0; fi; "
+            "i=$((i+1)); echo \"waiting for "
+            + service
+            + " ($i/180)\" >&2; sleep 2; done; "
+            f"echo {shlex.quote(service + ' did not become healthy')} >&2; exit 1"
+        )
+
+    def _wait_container_script(self, item: dict[str, Any]) -> str:
+        container = str(item.get("container") or "")
+        engine = str(item.get("engine") or "")
+        probe = "true"
+        if engine == "postgresql":
+            probe = "pg_isready -q -U \"$POSTGRES_USER\""
+        elif engine == "mariadb":
+            probe = "mariadb-admin ping -uroot --silent"
+        return (
+            "set -e; "
+            f"c={shlex.quote(container)}; "
+            "for i in $(seq 1 90); do "
+            "docker inspect -f '{{.State.Running}}' \"$c\" 2>/dev/null | grep -q true || { echo \"waiting for container $c ($i/90)\" >&2; sleep 2; continue; }; "
+            f"if docker exec \"$c\" sh -c {shlex.quote(probe)} >/dev/null 2>&1; then exit 0; fi; "
+            "echo \"waiting for $c readiness ($i/90)\" >&2; sleep 2; done; "
+            f"echo {shlex.quote('container ' + container + ' did not become ready')} >&2; exit 1"
+        )
+
+    def _db_import_script(self, item: dict[str, Any], stage_dir: str) -> str:
+        container = str(item.get("container") or "")
+        dump = str(item.get("dump") or "")
+        engine = str(item.get("engine") or "")
+        command = str(item.get("command") or "")
+        # Commands in the real profile may still carry the Backrest restore
+        # prefix; strip the source pipeline and stream the dump on stdin.
+        if "|" in command:
+            command = command.split("|", 1)[1].strip()
+        command = command.replace("/restore/", stage_dir.rstrip("/") + "/core/")
+        if engine == "mariadb":
+            command = (
+                'if [ -n "$MARIADB_ROOT_PASSWORD" ]; then '
+                'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; '
+                'elif [ -n "$MYSQL_ROOT_PASSWORD" ]; then '
+                'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; fi; ' + command
+            )
+        dump_path = f"{stage_dir.rstrip('/')}/core/data/dbdumps/{dump}"
+        decompress = engine in ("postgresql", "mariadb") and dump.endswith(".gz")
+        if decompress:
+            feed = f"gunzip -c {shlex.quote(dump_path)} | docker exec -i {shlex.quote(container)} sh -lc {shlex.quote(command)}"
+        else:
+            feed = f"docker exec -i {shlex.quote(container)} sh -lc {shlex.quote(command)} < {shlex.quote(dump_path)}"
+        return f"set -euo pipefail; [ -f {shlex.quote(dump_path)} ]; {feed}"
 
     @staticmethod
     def _volume_restore_script(stage_dir: str) -> str:
@@ -539,8 +981,8 @@ class StageManager:
             "name=$(basename \"$d\"); "
             "docker volume create \"$name\" >/dev/null; "
             "mount=$(docker volume inspect \"$name\" --format '{{.Mountpoint}}'); "
-            "rm -rf \"$mount\"/_data/*; "
-            "cp -a \"$d\"/_data/. \"$mount\"/_data/; "
+            "rm -rf \"$mount\"/*; "
+            "cp -a \"$d\"/_data/. \"$mount\"/; "
             "done"
         )
 
@@ -560,17 +1002,43 @@ class StageManager:
             "systemctl daemon-reload 2>/dev/null || true"
         )
 
+    def _env_pairs(self, stage_dir: str, target_repo: str) -> list[str]:
+        """Map backed-up .env files to the repo paths used by compose."""
+        pairs: list[str] = []
+        repo = target_repo.rstrip("/")
+        for service in (self.services.get("start_order") or []):
+            source = str(service.get("source") or "")
+            if not source or source.startswith("/"):
+                continue
+            project = str(service.get("project") or service.get("name") or "")
+            if not project:
+                continue
+            destination = f"{repo}/{source.rstrip('/')}/.env"
+            for root in (
+                f"{stage_dir}/core/data/stack-envs/opt/stacks/{project}",
+                f"{stage_dir}/core/backup/opt/compose/{project}",
+                f"{stage_dir}/core/backup/opt/stacks/{project}",
+            ):
+                pairs.append(f"{root}|{destination}")
+        return pairs
+
     @staticmethod
-    def _stack_env_script(stage_dir: str, target_repo: str) -> str:
+    def _stack_env_script(
+        stage_dir: str, target_repo: str, pairs: list[str] | None = None
+    ) -> str:
+        if pairs is None:
+            return "true"
+        lines = "\n".join(pairs)
         return (
-            f"set -e; src={shlex.quote(stage_dir)}/core/data/stack-envs; "
-            f"dst={shlex.quote(target_repo)}; "
-            "[ -d \"$src\" ] || exit 0; "
-            "find \"$src\" -name .env -type f -print0 | "
-            "while IFS= read -r -d '' f; do rel=${f#\"$src\"/}; "
-            "rel=${rel#opt/stacks/}; project=${rel%%/*}; rel=${rel#*/}; "
-            "dest=\"$dst/$rel\"; "
-            "install -D -m 0600 \"$f\" \"$dest\"; done"
+            "set -e; "
+            "while IFS='|' read -r srcroot dst; do "
+            "[ -d \"$srcroot\" ] || continue; "
+            "envfile=$(find \"$srcroot\" -type f -name .env | head -n1); "
+            "[ -n \"$envfile\" ] || continue; "
+            "install -D -m 0600 \"$envfile\" \"$dst\"; "
+            "done <<'DR_ENV_PAIRS'\n"
+            f"{lines}\n"
+            "DR_ENV_PAIRS"
         )
 
     # ------------------------------------------------------------------
@@ -593,6 +1061,29 @@ class StageManager:
             self._write_report(result)
             return result
 
+        if self.target.get("provider") == "libvirt":
+            try:
+                self._prepare_cloud_init()
+            except Exception as exc:
+                result = StageResult(
+                    stage_id=self.stage_id,
+                    node=self.node,
+                    profile=self.profile,
+                    target=self.target_selector,
+                    repo=self.repo_id,
+                    dry_run=False,
+                    keep=self.keep,
+                    steps=[],
+                    status="failed",
+                    failed_step="provision/prepare-cloud-init",
+                    error=str(exc),
+                )
+                self._write_report(result)
+                raise StageError(
+                    f"could not prepare cloud-init seed: {exc} "
+                    f"(report: {result.report_json})"
+                ) from exc
+
         source_runner = RemoteRunner(self.source_ssh, logger=self.logger)
         target_runner = RemoteRunner(self.target_ssh, logger=self.logger)
         hypervisor_runner = RemoteRunner(self.hypervisor_ssh, logger=self.logger)
@@ -602,19 +1093,46 @@ class StageManager:
             "hypervisor": hypervisor_runner,
             "local": self.runner,
         }
+        results: list[dict[str, Any]] = []
+        phase_durations: dict[str, float] = {}
+        failed_step = ""
+        error = ""
+        status = "staged"
         try:
             for step in self.steps:
                 self.logger.info("[%s] %s", step.phase, step.name)
-                run_checked(
-                    runners[step.host],
-                    step.argv,
-                    timeout=1800,
-                    description=step.name,
-                )
+                entry = step.to_dict()
+                entry.update(status="running", duration_seconds=0.0, returncode=None)
+                started = time.monotonic()
+                try:
+                    completed = run_checked(
+                        runners[step.host],
+                        step.argv,
+                        timeout=1800,
+                        description=step.name,
+                    )
+                    entry.update(
+                        status="ok",
+                        returncode=completed.returncode,
+                        stdout_tail=self._tail(completed.stdout),
+                        stderr_tail=self._tail(completed.stderr),
+                    )
+                except Exception as exc:
+                    entry.update(status="failed", error=str(exc))
+                    failed_step = f"{step.phase}/{step.name}"
+                    error = str(exc)
+                    raise
+                finally:
+                    duration = time.monotonic() - started
+                    entry["duration_seconds"] = round(duration, 2)
+                    phase_durations[step.phase] = round(
+                        phase_durations.get(step.phase, 0.0) + duration, 2
+                    )
+                    results.append(entry)
         except Exception:
             self.logger.exception("stage failed at %s", self.stage_id)
-            self._emergency_cleanup(hypervisor_runner)
-            raise
+            status = "failed"
+            self._emergency_cleanup(hypervisor_runner, destroy_vm=self.cleanup)
         result = StageResult(
             stage_id=self.stage_id,
             node=self.node,
@@ -623,13 +1141,53 @@ class StageManager:
             repo=self.repo_id,
             dry_run=False,
             keep=self.keep,
-            steps=[step.to_dict() for step in self.steps],
-            status="staged",
+            steps=results,
+            status=status,
+            phase_durations=phase_durations,
+            failed_step=failed_step,
+            error=error,
+            smoke_tests=self._smoke_results(results),
         )
         self._write_report(result)
+        if status == "failed":
+            raise StageError(
+                f"stage {self.stage_id} failed at {failed_step}: {error} "
+                f"(report: {result.report_json})"
+            )
         return result
 
-    def _emergency_cleanup(self, hypervisor_runner: CommandRunner) -> None:
+    @staticmethod
+    def _tail(value: str | None, limit: int = 4000) -> str:
+        text = (value or "").strip()
+        return text[-limit:]
+
+    @staticmethod
+    def _smoke_results(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": step["name"],
+                "status": step.get("status", ""),
+                "duration_seconds": step.get("duration_seconds", 0.0),
+                "description": step.get("description", ""),
+                "error": step.get("error", ""),
+            }
+            for step in steps
+            if step.get("phase") == "smoke"
+        ]
+
+    def _emergency_cleanup(
+        self, hypervisor_runner: CommandRunner, *, destroy_vm: bool = False
+    ) -> None:
+        if destroy_vm and self.target.get("provider") == "libvirt":
+            try:
+                run_checked(
+                    hypervisor_runner,
+                    ["bash", "-lc", self._destroy_vm_script()],
+                    timeout=300,
+                    description="destroy failed staging VM",
+                )
+            except Exception:
+                self.logger.exception("could not destroy staging VM")
         for step in reversed(self.steps):
             if step.phase != "prepare" or not step.name.startswith("stop-"):
                 continue
@@ -637,7 +1195,7 @@ class StageManager:
             try:
                 run_checked(
                     hypervisor_runner,
-                    ["docker", "start", service],
+                    ["bash", "-lc", self._start_service_script(service)],
                     timeout=120,
                     description=f"restore {service}",
                 )
@@ -661,14 +1219,32 @@ class StageManager:
             f"- Status: **{result.status}**",
             f"- Dry run: `{result.dry_run}`",
             f"- Keep: `{result.keep}`",
-            "",
-            "## Steps",
-            "",
         ]
+        if result.failed_step:
+            lines.append(f"- Failed step: `{result.failed_step}`")
+        if result.error:
+            lines.append(f"- Error: `{result.error}`")
+        lines += ["", "## Phase durations", "", "| Phase | Seconds |", "|---|---|"]
+        for phase, seconds in result.phase_durations.items():
+            lines.append(f"| {phase} | {seconds:.2f} |")
+        lines += ["", "## Smoke tests", ""]
+        if not result.smoke_tests:
+            lines.append("- No smoke tests recorded.")
+        for test in result.smoke_tests:
+            lines.append(
+                f"- `{test['name']}`: **{test['status']}** "
+                f"({test['duration_seconds']}s) {test['description']}"
+            )
+            if test.get("error"):
+                lines.append(f"  - Error: `{test['error']}`")
+        lines += ["", "## Steps", ""]
         for step in result.steps:
+            status = step.get("status", "planned")
+            duration = step.get("duration_seconds")
+            suffix = f", {duration:.2f}s" if isinstance(duration, (int, float)) else ""
             lines.append(
                 f"- `{step['phase']}` / `{step['name']}` "
-                f"({step['host']}, mutating={step['mutating']})"
+                f"({step['host']}, mutating={step['mutating']}, {status}{suffix})"
             )
         md.write_text("\n".join(lines) + "\n", encoding="utf-8")
         result.report_md = str(md)

@@ -332,3 +332,19 @@ python3 dr/controller/drctl stage \
 - `--cleanup` destruye la VM y restaura Jellyfin al terminar.
 - `--keep` deja la VM para encadenar el cutover de Fase 3.
 - `stage` real no se ejecuta desde el scheduler ni desde el bot; es explícito.
+
+### Detalles del primer staging real
+
+- El seed de cloud-init es una imagen FAT16 con etiqueta `CIDATA` montada como
+  disco virtio (`seed.img`). En este hipervisor, `ds-identify` no detectó el ISO
+  de `cloud-localds` montado como CD-ROM y cloud-init quedaba deshabilitado.
+  El ISO se sigue generando como artefacto de auditoría, pero no se usa para
+  arrancar.
+- La configuración de red del target no usa `set-name`; se hace `match` sobre
+  `en*` para que `systemd-networkd` aplique la IP estática en el primer arranque.
+- El montaje de un volumen Docker ya termina en `/_data`; el restaurador copia
+  el contenido directamente ahí (no añadir otro `/_data`).
+- El caché de imágenes incluye todas las imágenes de los stacks de
+  `drill-core` para que el staging funcione sin depender de Docker Hub/quay.
+- El informe incluye `phase_durations`, estado y duración de cada paso,
+  resultado de los smoke tests y el paso fallido si lo hubo.
