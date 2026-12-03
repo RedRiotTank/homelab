@@ -310,6 +310,16 @@ class CutoverManager:
             mutating=False,
             description="Read and persist the exact AdGuard rule snapshot",
         )
+        for container in self.cutover_cfg.get("target", {}).get(
+            "stop_containers", []
+        ):
+            self._add(
+                "prepare_target",
+                f"stop-target-{container}",
+                "target",
+                ["bash", "-lc", f"docker stop {shlex.quote(str(container))} >/dev/null 2>&1 || true"],
+                mutating=True,
+            )
         self._add(
             "freeze",
             "stop-source-apps",
@@ -390,16 +400,6 @@ class CutoverManager:
                     self._compose_up(project, service, profile),
                     mutating=True,
                 )
-        for container in self.cutover_cfg.get("target", {}).get(
-            "stop_containers", []
-        ):
-            self._add(
-                "activate",
-                f"stop-target-{container}",
-                "target",
-                ["bash", "-lc", f"docker stop {shlex.quote(str(container))} >/dev/null 2>&1 || true"],
-                mutating=True,
-            )
         self._add(
             "dns",
             "switch-adguard-lan-rule",
