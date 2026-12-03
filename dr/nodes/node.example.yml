@@ -1,0 +1,391 @@
+# =============================================================================
+# DR node profile — example template
+# =============================================================================
+# Copy to /opt/dr/nodes/<node-id>.yml and replace placeholders. Real profiles
+# are intentionally outside Git.
+# =============================================================================
+
+apiVersion: dr.homelab/v1
+kind: NodeProfile
+
+metadata:
+  name: node-primary
+  display_name: Node Primary
+  role: primary
+  enabled: true
+  phase: "1-4"
+  reviewed_at: "2026-01-01"
+  description: "Primary node profile template."
+
+spec:
+  source:
+    hostname: node-primary
+    os: Debian 12
+    lan_ip: 10.0.0.10
+    tailscale_ip: 100.64.0.10
+    ssh:
+      host: 10.0.0.10
+      user: deploy
+      port: 22
+      identity_file: /opt/dr/secrets/ssh/id_ed25519_source
+      known_hosts: /opt/dr/secrets/ssh/known_hosts
+      sudo: true
+    docker:
+      compose_command: "docker compose"
+      data_root: /var/lib/docker
+      stop_strategy: compose-stop
+      stop_timeout_seconds: 60
+    host_services:
+      - name: docker
+        stop: "systemctl stop docker"
+        start: "systemctl start docker"
+        include_in_drill: true
+
+  target:
+    selectable: true
+    default_selector: local-kvm
+    runtime_override:
+      cli_flag: "--target"
+      accepted_examples:
+        - "local-kvm"
+        - "external-ssh"
+        - "ssh://deploy@10.0.0.50"
+    options:
+      local-kvm:
+        description: "Pre-created VM on a KVM hypervisor, reachable by SSH."
+        provider: precreated-vm
+        provisioner: manual-ssh
+        phase: 1
+        hypervisor:
+          host: node-hypervisor
+          lan_ip: 10.0.0.20
+          kvm: true
+          capacity_at_review:
+            total_vcpu: 8
+            total_memory_gb: 32
+            free_memory_gb: 16
+            free_disk_gb: 200
+        ssh:
+          host: 10.0.0.50
+          user: deploy
+          port: 22
+          identity_file: /opt/dr/secrets/ssh/id_ed25519_target
+          known_hosts: /opt/dr/secrets/ssh/known_hosts
+          sudo: true
+        hostname: node-primary-dr
+        resources:
+          vcpu: 4
+          memory_gb: 10
+          root_disk_gb: 80
+          data_disk_gb: 80
+          data_disk_mount: /srv
+        network:
+          lan_ip: 10.0.0.50
+          prefix: 24
+          gateway: 10.0.0.1
+          dns: 10.0.0.20
+          bridge: br-dr
+          mac: auto
+        isolation:
+          public_ingress_until_cutover: false
+          inbound_allow: ["22/tcp from 10.0.0.20"]
+          outbound_allow: ["https", "ssh", "rclone/restic"]
+        tailscale:
+          staging: disabled
+          cutover_identity: node-primary
+          expected_tailscale_ip: 100.64.0.10
+      external-ssh:
+        description: "Any clean VM reachable by SSH."
+        provider: external
+        provisioner: external
+        phase: 1
+        ssh:
+          host: "${DR_TARGET_HOST}"
+          user: "${DR_TARGET_USER:-deploy}"
+          port: "${DR_TARGET_PORT:-22}"
+          identity_file: /opt/dr/secrets/ssh/id_ed25519_target
+          known_hosts: /opt/dr/secrets/ssh/known_hosts
+          sudo: true
+        hostname: "${DR_TARGET_HOSTNAME:-node-primary-dr}"
+        resources:
+          vcpu: 4
+          memory_gb: 10
+          root_disk_gb: 80
+          data_disk_gb: 80
+          data_disk_mount: /srv
+        network:
+          lan_ip: "${DR_TARGET_LAN_IP}"
+          prefix: 24
+          gateway: "${DR_TARGET_GATEWAY:-10.0.0.1}"
+          dns: 10.0.0.20
+        isolation:
+          public_ingress_until_cutover: false
+          inbound_allow: ["22/tcp from controller"]
+          outbound_allow: ["https", "ssh", "rclone/restic"]
+        tailscale:
+          staging: disabled
+          cutover_identity: node-primary
+          expected_tailscale_ip: 100.64.0.10
+    preflight:
+      require_ssh: true
+      require_sudo: true
+      require_docker: true
+      require_restic: true
+      require_rclone: true
+      require_distinct_lan_ip: true
+      require_distinct_mac: true
+      require_no_duplicate_tailscale_identity: true
+      min_free_root_gb: 40
+      min_free_data_gb: 60
+      min_memory_gb: 10
+      min_vcpu: 4
+
+  backup:
+    default_repo: remote-primary
+    repos:
+      - id: remote-primary
+        uri: "rclone:remote:backups/primary"
+        kind: cloud
+        contains: [core, heavy]
+        priority: 1
+      - id: remote-secondary
+        uri: "rclone:secondary:backups/primary"
+        kind: cloud
+        contains: [core, heavy]
+        priority: 2
+      - id: local-repo
+        uri: "/repos/external/backrest_repo"
+        kind: local
+        host_path: /srv/backups/backrest_repo
+        contains: [core]
+        priority: 3
+    plans:
+      core: [primary-core]
+      heavy: [primary-heavy]
+    snapshot:
+      selection: latest
+      max_age_hours: 36
+      require_core: true
+      require_db_dumps: true
+      allow_fresh_backup: true
+      fresh_backup_default: false
+      fresh_backup_plan: primary-core
+      fresh_backup_timeout_minutes: 90
+    access:
+      mode: read-only
+      no_lock: true
+      rclone_config_secret: rclone_config
+
+  restore:
+    profiles:
+      drill-core:
+        core: true
+        heavy: []
+        regenerate: []
+      standard:
+        core: true
+        heavy: [user-data]
+        regenerate: []
+      full:
+        core: true
+        heavy: all
+        regenerate: on-demand
+      recover:
+        mode: recover
+        core: true
+        heavy: all
+        regenerate: on-demand
+    scratch:
+      target_path: /var/tmp/dr-restore
+      min_free_gb: 60
+    verify: true
+    no_lock: true
+    ownership:
+      primary_uid: 1001
+      primary_gid: 1001
+    volume_restore:
+      mode: data-only
+      create_volumes: true
+      restore_metadata_db: false
+    host_config:
+      restore:
+        - /etc/systemd/system/*.service
+        - /etc/sysctl.d
+        - /etc/cron.d
+        - /etc/docker/daemon.json
+      skip:
+        - /etc/fstab
+        - /etc/network/interfaces
+        - /etc/hostname
+        - /etc/machine-id
+        - /etc/docker/key.json
+        - /etc/ssh/ssh_host_*
+        - /etc/shadow
+    db_imports: []
+
+  bootstrap:
+    timezone: Europe/Madrid
+    hostname: node-primary-dr
+    deploy_uid: 1001
+    deploy_gid: 1001
+    packages:
+      - docker.io
+      - docker-compose-plugin
+      - restic
+      - rclone
+      - rsync
+      - sqlite3
+      - jq
+      - postgresql-client
+      - ca-certificates
+      - curl
+    networks:
+      - name: proxy_net
+        driver: bridge
+        external: true
+      - name: monitoring
+        driver: bridge
+        external: true
+    external_volumes: []
+
+  services:
+    start_order:
+      - name: example-stack
+        source: compose/example
+        project: example
+        compose_files: [docker-compose.yml, docker-compose.override.yml]
+        requires: []
+        networks: [proxy_net, monitoring]
+        phase: core
+    stop_order: reverse
+
+  ingress:
+    public:
+      dns_provider: cloudflare
+      zone: example.com
+      apex_record_type: A
+      apex_ttl_seconds: 120
+      public_ip: 203.0.113.10
+      router:
+        mode: manual-confirm
+        confirmation_channel: telegram
+        ports: [80, 443]
+        source_dnat_ip: 10.0.0.10
+        target_dnat_ip: 10.0.0.50
+      cloudflare:
+        update_required_when_target_external: true
+        token_secret: cloudflare_api
+    internal:
+      mode: stable-adguard
+      adguard:
+        host: node-dns
+        lan_ip: 10.0.0.20
+        tailscale_ip: 100.64.0.20
+        api_url: "http://127.0.0.1:8053"
+        username: admin
+        password_secret: adguard_api
+        managed_rule_marker: drctl-managed
+        rules:
+          - id: tailscale
+            rule: '||example.com^$client=100.64.0.0/10,dnsrewrite=100.64.0.10'
+            mutable: false
+          - id: docker
+            rule: '||example.com^$client=172.16.0.0/12,dnsrewrite=100.64.0.10'
+            mutable: false
+          - id: lan
+            rule: '||example.com^$client=10.0.0.0/24,dnsrewrite=10.0.0.10'
+            mutable: true
+        mutable_rule: lan
+        rollback: restore-snapshot
+      headscale:
+        config_path: /opt/core/headscale/config/config.yaml
+        nameservers_global: [100.64.0.20]
+      pc_dns:
+        primary: 10.0.0.20
+        secondary: 1.1.1.1
+        change_frequency: once
+      fallback: public-hairpin
+
+  side_effects:
+    disable_on_target_until_cutover:
+      - backrest-schedules
+      - cloudflare-ddns
+      - tailscale
+      - alertmanager
+      - host-cron
+    enable_after_cutover:
+      - tailscale
+      - headscale
+      - npm
+    never_on_target:
+      - backrest-write
+      - ddns-external
+      - komodo-deploy
+
+  validation:
+    timeout_hours: 72
+    reminder_hours: [24, 6]
+    auto_rollback_on_timeout: true
+    require_manual_approval: true
+    baseline_required: true
+    automated: []
+    manual_checklist:
+      - "docker ps has no restarting containers"
+      - "Public URLs respond as expected"
+    pass_criteria:
+      - all_mandatory_automated_pass
+      - manual_checklist_pass
+
+  schedule:
+    timezone: Europe/Madrid
+    interval_months: 2
+    due_after_days: 60
+    reminders_days_before: [14, 7, 1]
+    overdue_reminder_every_days: 3
+    validation_window_hours: 72
+    last_successful_drill_at: null
+    bootstrap_policy: mark_overdue_until_operator_sets
+
+  approval:
+    required: true
+    two_key: true
+    approver_user_ids: []
+    typed_confirmation: node-primary
+    plan_expiry_minutes: 60
+    cutover_confirmation: true
+    auto_start: false
+
+  observability:
+    controller_url: "http://100.64.0.10:8787"
+    prometheus_job: dr-controller
+    grafana_dashboard: backup-verification
+
+  reports:
+    directory: /var/lib/dr/reports
+    keep: 24
+    formats: [json, markdown]
+    commit_to_git: false
+
+  secrets:
+    provider: age
+    directory: /opt/dr/secrets
+    files:
+      restic_password: restic-password.age
+      rclone_config: rclone.conf.age
+      telegram_config: telegram-config.yml.age
+      dr_api_token: dr-api.token.age
+      adguard_api: adguard-api.age
+    permissions: "0600"
+
+  safety:
+    one_active_drill: true
+    require_target_distinct_from_source: true
+    require_target_isolated_until_cutover: true
+    require_source_stopped_before_cutover: true
+    require_only_one_tailscale_identity: true
+    require_source_healthy_before_vm_destroy: true
+    keep_vm_on_failure: true
+    destroy_vm_only_after_rollback_verified: true
+    dry_run_supported: true
+    abort_supported: true
+    kill_switch: telegram-and-cli

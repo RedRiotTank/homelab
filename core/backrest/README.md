@@ -56,9 +56,9 @@ The Docker daemon socket (`/var/run/docker.sock`) is mounted read-only so Backre
 | --- | --- | --- |
 | `BACKREST_PORT` | `127.0.0.1:9898` | Web UI port binding; keep bound to localhost and expose only via the reverse proxy. |
 | `TZ` | `UTC` | Container timezone, used for schedule evaluation. |
-| `HOST_RCLONE_CONFIG_DIR` | `~/.config/rclone` | Host directory containing `rclone.conf` for cloud storage remotes (S3, B2, GDrive, etc.). |
+| `HOST_RCLONE_CONFIG_DIR` | `~/.config/rclone` | Host directory containing `rclone.conf` for cloud storage remotes (S3, B2, remote-primary, etc.). |
 | `HOST_HOMELAB_DIR` | `~/homelab` | Host path to the homelab Git repository, mounted read-only as a backup source. |
-| `HOST_HOME_DIR` | `/home/deployer` | Host home directory whose selected configuration is staged by `collect-config.sh`. |
+| `HOST_HOME_DIR` | `/home/user` | Host home directory whose selected configuration is staged by `collect-config.sh`. |
 | `HOST_ETC_DIR` | `/etc` | Host configuration directory whose whitelist is staged by `collect-config.sh`. |
 | `HOST_DOCKER_VOLUMES_DIR` | `/var/lib/docker/volumes` | Backup source for all named Docker volumes. |
 | `HOST_OPT_DIR` | `/opt` | Backup source for `/opt` configs and apps. |
@@ -67,6 +67,8 @@ The Docker daemon socket (`/var/run/docker.sock`) is mounted read-only so Backre
 | `DOCKER_SOCKET_PATH` | `/var/run/docker.sock` | Host Docker socket, enabling pre/post-snapshot hooks. |
 | `BACKREST_EXPORTER_USER` | `prometheus` | Dedicated Backrest API user used by the exporter. |
 | `BACKREST_EXPORTER_PASSWORD` | _(required)_ | Password for that API user. Keep it local; never commit it. |
+| `BACKREST_EXPORTER_BIND` | `127.0.0.1` | Optional host bind for the exporter status port; set `<tailnet-ip>` so the edge-node bot can read `/backups` over Tailscale. |
+| `BACKREST_VERIFY_BIND` | `127.0.0.1` | Optional host bind for the verification status port; set `<tailnet-ip>` for the unified bot. |
 | `BACKREST_STALE_SECONDS` | `129600` | Age after which a plan is considered stale (36 hours). |
 | `BACKREST_REFRESH_SECONDS` | `60` | How often the exporter refreshes its cached status. |
 
@@ -130,7 +132,7 @@ step-by-step clean-host rebuild procedure is in
 
 The verification schedule is monthly, on day 16 at 04:00 Europe/Madrid. It
 restores the latest Core snapshot from the local repository plus one remote
-repository (alternating between `GDrive-RedServer` and `miixzify`), validates the
+repository (alternating between `remote-primary` and `remote-secondary`), validates the
 database dumps and configuration, and reports the result through Prometheus,
 Grafana and Telegram. It does not mount the Docker socket; container-level
 validation is reserved for the quarterly clean-room drill.
@@ -163,8 +165,8 @@ do not have to be mounted into the long-running container.
 
 The stack includes a `backrest-verify` sidecar that runs a real restore drill on
 day 16 of each month at 04:00 Europe/Madrid. It restores the latest Core
-snapshot from `local-repo-srv` plus one rotating remote (`GDrive-RedServer` on
-even months, `miixzify` on odd months), validates the restored files, database
+snapshot from `local-repo` plus one rotating remote (`remote-primary` on
+even months, `remote-secondary` on odd months), validates the restored files, database
 dumps and staged configuration, and restores the latest HeavyData snapshot from
 the same remote.
 

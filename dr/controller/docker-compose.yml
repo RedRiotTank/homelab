@@ -1,0 +1,76 @@
+services:
+  dr-controller:
+    build:
+      context: .
+    image: ${DR_IMAGE:-dr-controller:local}
+    container_name: dr-controller
+    restart: unless-stopped
+    env_file:
+      - ${DR_ENV_FILE:-/opt/dr/controller.env}
+    ports:
+      # Bind to the control-plane candidate's Tailscale address (or 0.0.0.0
+      # if you intentionally want it on the LAN). Do not publish it publicly.
+      - "${DR_BIND_IP:-127.0.0.1}:${DR_PUBLISH_PORT:-8787}:8787"
+    volumes:
+      - dr_state:/var/lib/dr
+      - ${DR_SECRETS_DIR:-/opt/dr/secrets}:/opt/dr/secrets:ro
+    networks:
+      - dr_internal
+    cpus: 0.25
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      logging: "promtail"
+      logging_jobname: "dr-controller"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  dr-bot:
+    build:
+      context: ../bot
+    image: ${DR_BOT_IMAGE:-dr-bot:local}
+    container_name: dr-bot
+    restart: unless-stopped
+    env_file:
+      - ${DR_ENV_FILE:-/opt/dr/controller.env}
+    environment:
+      - TZ=${DR_TIMEZONE:-Europe/Madrid}
+    depends_on:
+      dr-controller:
+        condition: service_healthy
+    volumes:
+      - ${DR_SECRETS_DIR:-/opt/dr/secrets}:/opt/dr/secrets:ro
+      # Global N-node inventory and read-only endpoint map for the bot.
+      - ${DR_CONFIG_FILE:-/opt/dr/config.yml}:/opt/dr/config.yml:ro
+    networks:
+      - dr_internal
+    cpus: 0.15
+    mem_limit: 192m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      logging: "promtail"
+      logging_jobname: "dr-bot"
+
+volumes:
+  dr_state:
+    name: dr_state
+
+networks:
+  dr_internal:
+    name: dr_internal

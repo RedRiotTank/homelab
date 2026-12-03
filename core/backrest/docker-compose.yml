@@ -14,7 +14,7 @@ services:
       - TMPDIR=/tmp
       - TZ=${TZ:-UTC}
       # Host paths used by the collect-config.sh pre-backup hook.
-      - HOST_HOME_DIR=${HOST_HOME_DIR:-/home/deployer}
+      - HOST_HOME_DIR=${HOST_HOME_DIR:-/home/user}
       - HOST_ETC_DIR=${HOST_ETC_DIR:-/etc}
     volumes:
       # Internal state, cache and config
@@ -47,6 +47,10 @@ services:
     mem_limit: 128m
     container_name: backrest-exporter
     restart: unless-stopped
+    ports:
+      # Optional: expose status to the unified bot on edge-node.
+      # Set BACKREST_EXPORTER_BIND=<tailnet-ip> for Tailscale-only access.
+      - "${BACKREST_EXPORTER_BIND:-127.0.0.1}:9797:9797"
     command:
       - python
       - /app/backrest-exporter.py
@@ -67,6 +71,10 @@ services:
     image: ${BACKREST_VERIFY_IMAGE:-backrest-verify:local}
     container_name: backrest-verify
     restart: unless-stopped
+    ports:
+      # Optional: expose status to the unified bot on edge-node.
+      # Set BACKREST_VERIFY_BIND=<tailnet-ip> for Tailscale-only access.
+      - "${BACKREST_VERIFY_BIND:-127.0.0.1}:9798:9798"
     cpus: 1
     mem_limit: 1g
     environment:
@@ -84,7 +92,7 @@ services:
       - BACKREST_VERIFY_HOUR=${BACKREST_VERIFY_HOUR:-4}
       - BACKREST_VERIFY_MINUTE=${BACKREST_VERIFY_MINUTE:-0}
       - BACKREST_VERIFY_TIMEZONE=${BACKREST_VERIFY_TIMEZONE:-Europe/Madrid}
-      - BACKREST_VERIFY_REMOTE_ROTATION=${BACKREST_VERIFY_REMOTE_ROTATION:-GDrive-RedServer,miixzify}
+      - BACKREST_VERIFY_REMOTE_ROTATION=${BACKREST_VERIFY_REMOTE_ROTATION:-remote-primary,remote-secondary}
       - BACKREST_VERIFY_READ_DATA_PERCENT=${BACKREST_VERIFY_READ_DATA_PERCENT:-10}
       - BACKREST_VERIFY_MIN_FREE_GB=${BACKREST_VERIFY_MIN_FREE_GB:-40}
       - BACKREST_VERIFY_MAX_SNAPSHOT_AGE_HOURS=${BACKREST_VERIFY_MAX_SNAPSHOT_AGE_HOURS:-36}
@@ -96,7 +104,7 @@ services:
     volumes:
       - backrest_config:/config:ro
       - ${BACKREST_REPO_DIR:-/srv/backups}:/repos/external:ro
-      - ${HOST_RCLONE_CONFIG_DIR:-/home/deployer/.config/rclone}:/rclone:ro
+      - ${HOST_RCLONE_CONFIG_DIR:-/home/user/.config/rclone}:/rclone:ro
       - ${HOST_BACKREST_VERIFY_SCRATCH_DIR:-/var/tmp/backrest-verify}:/verify/scratch
       - backrest_verify_data:/verify/state
     depends_on:

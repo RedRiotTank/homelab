@@ -69,6 +69,18 @@ central Grafana/Prometheus/Loki/Alertmanager stack.
 per-node agent for edge nodes. Remote scrape targets are supplied locally and are
 not committed to this repository.
 
+## Disaster recovery
+
+The end-to-end DR design, node profiles and coverage matrix live in
+[`docs/dr-design.md`](docs/dr-design.md),
+[`docs/dr-coverage-matrix.md`](docs/dr-coverage-matrix.md) and
+[`dr/`](dr/). The Phase 1 control plane (`dr-controller` + `dr-bot`) is
+non-destructive: it tracks the 2-month countdown, sends Telegram reminders and
+records explicit approvals, but never starts a drill automatically. The control
+plane is N-node: [`dr/config.example.yml`](dr/config.example.yml) defines the ordered candidates
+and [`dr/handover/`](dr/handover/) moves the controller/bot between them. See
+[`dr/controller/README.md`](dr/controller/README.md) for deployment and secrets.
+
 ## License
 
 Each stack keeps the license of its upstream project where applicable. See the

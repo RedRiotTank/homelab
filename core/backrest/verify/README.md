@@ -12,7 +12,7 @@ repositories are mounted read-only and every Restic command uses `--no-lock`.
 ## Schedule
 
 - Day **16** of each month at **04:00 Europe/Madrid**.
-- Even months restore from `GDrive-RedServer`; odd months from `miixzify`
+- Even months restore from `remote-primary`; odd months from `remote-secondary`
   (`BACKREST_VERIFY_REMOTE_ROTATION`).
 - The local repository is restored every month.
 - On failure the drill retries after `BACKREST_VERIFY_RETRY_HOURS` (24 h) up to
@@ -28,10 +28,10 @@ docker run --rm --network monitoring \
   -e BACKREST_EXPORTER_PASSWORD=... \
   -v backrest_config:/config:ro \
   -v /srv/backups:/repos/external:ro \
-  -v /home/deployer/.config/rclone:/rclone:ro \
+  -v /home/user/.config/rclone:/rclone:ro \
   -v /var/tmp/backrest-verify:/verify/scratch \
   -v backrest_verify_data:/verify/state \
-  backrest-verify:local --run-now --repos local-repo-srv --skip-heavy
+  backrest-verify:local --run-now --repos local-repo --skip-heavy
 ```
 
 The normal deployment is the `backrest-verify` service in the parent Compose

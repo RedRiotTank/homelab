@@ -1,0 +1,147 @@
+# =============================================================================
+# Global DR configuration — example template
+# =============================================================================
+# Copy this file to /opt/dr/config.yml and replace the placeholders with your
+# real inventory. The real file is intentionally outside Git.
+#
+# Deployment model:
+#   - Every control_plane candidate has the same repo, compose and encrypted
+#     secret files.
+#   - Only one candidate runs dr-controller + dr-bot at a time.
+#   - handover.py moves the SQLite state and the polling process between them.
+# =============================================================================
+
+apiVersion: dr.homelab/v1
+kind: GlobalConfig
+
+metadata:
+  name: homelab-dr
+  updated_at: "2026-01-01"
+  description: >-
+    Global inventory of nodes, control-plane candidates and read-only
+    endpoints for the unified bot.
+
+control_plane:
+  # Ordered by priority: lower number wins when several candidates are healthy.
+  candidates:
+    - id: node-a
+      priority: 1
+      enabled: true
+      initial_deployment: active
+      lan_ip: 10.0.0.10
+      tailscale_ip: 100.64.0.10
+      ssh:
+        host: 10.0.0.10
+        user: deploy
+        port: 22
+        identity_file: /opt/dr/secrets/ssh/id_ed25519_node-a
+        known_hosts: /opt/dr/secrets/ssh/known_hosts
+      compose_dir: /path/to/homelab/dr/controller
+      compose_command: "docker compose"
+      controller_container: dr-controller
+      bot_container: dr-bot
+      controller_image: dr-controller:local
+      state_volume: dr_state
+      db_path: /var/lib/dr/dr.db
+      secrets_dir: /opt/dr/secrets
+      age_identity_file: /opt/dr/secrets/age.key
+      api_url: http://100.64.0.10:8787
+      health_url: http://100.64.0.10:8787/healthz
+      notes: "Initial active candidate."
+
+    - id: node-b
+      priority: 2
+      enabled: true
+      initial_deployment: passive
+      lan_ip: 10.0.0.11
+      tailscale_ip: 100.64.0.11
+      ssh:
+        host: 10.0.0.11
+        user: deploy
+        port: 22
+        identity_file: /opt/dr/secrets/ssh/id_ed25519_node-b
+        known_hosts: /opt/dr/secrets/ssh/known_hosts
+      compose_dir: /path/to/homelab/dr/controller
+      compose_command: "docker compose"
+      controller_container: dr-controller
+      bot_container: dr-bot
+      controller_image: dr-controller:local
+      state_volume: dr_state
+      db_path: /var/lib/dr/dr.db
+      secrets_dir: /opt/dr/secrets
+      age_identity_file: /opt/dr/secrets/age.key
+      api_url: http://100.64.0.11:8787
+      health_url: http://100.64.0.11:8787/healthz
+      notes: "Passive candidate; containers stay stopped until handover."
+
+    # Future candidates (VPS/witness) use the same schema with priority 3+.
+    # - id: node-c
+    #   priority: 3
+    #   enabled: false
+    #   initial_deployment: passive
+    #   lan_ip: 10.0.0.12
+    #   tailscale_ip: 100.64.0.12
+    #   ssh: { host: 10.0.0.12, user: deploy, port: 22,
+    #          identity_file: /opt/dr/secrets/ssh/id_ed25519_node-c,
+    #          known_hosts: /opt/dr/secrets/ssh/known_hosts }
+    #   compose_dir: /path/to/homelab/dr/controller
+    #   compose_command: "docker compose"
+    #   controller_container: dr-controller
+    #   bot_container: dr-bot
+    #   controller_image: dr-controller:local
+    #   state_volume: dr_state
+    #   db_path: /var/lib/dr/dr.db
+    #   secrets_dir: /opt/dr/secrets
+    #   age_identity_file: /opt/dr/secrets/age.key
+    #   api_url: http://100.64.0.12:8787
+    #   health_url: http://100.64.0.12:8787/healthz
+
+  handover:
+    local_staging_path: /tmp/dr-handover-local.db
+    remote_snapshot_path: /tmp/dr-handover.db
+    health_timeout_seconds: 5
+    health_retries: 30
+    health_retry_interval_seconds: 2
+    stop_order: [dr-bot, dr-controller]
+    start_order: [dr-controller, dr-bot]
+    sync_secrets: true
+    secret_files:
+      - telegram-config.yml.age
+      - dr-api.token.age
+    return_to_primary_after_rollback: true
+    enabled: true
+
+bot:
+  # The bot reads Alertmanager/Prometheus/Backrest URLs from this node's entry.
+  endpoints_node: node-a
+  local_controller_url: http://dr-controller:8787
+  node_display_names: ""
+
+nodes:
+  node-a:
+    display_name: Node A
+    role: primary
+    profile: /opt/dr/nodes/node-a.yml
+    lan_ip: 10.0.0.10
+    tailscale_ip: 100.64.0.10
+    endpoints:
+      alertmanager: http://100.64.0.10:9093
+      prometheus: http://100.64.0.10:9090
+      backrest_status: http://100.64.0.10:9797/status
+      backrest_verify: http://100.64.0.10:9798/status
+      dr_controller: http://100.64.0.10:8787
+      grafana: http://100.64.0.10:3000
+
+  node-b:
+    display_name: Node B
+    role: edge
+    profile: /opt/dr/nodes/node-b.yml
+    lan_ip: 10.0.0.11
+    tailscale_ip: 100.64.0.11
+    endpoints:
+      alertmanager: null
+      prometheus: null
+      backrest_status: null
+      backrest_verify: null
+      dr_controller: http://100.64.0.11:8787
+      grafana: null

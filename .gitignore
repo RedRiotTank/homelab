@@ -93,3 +93,22 @@ compose/appflowy/xtask/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# DR local topology, controller runtime and secrets
+dr/config.yml
+dr/nodes/*.yml
+!dr/nodes/*.example.yml
+dr/secrets/
+dr/state/
+dr/reports/
+dr/controller/.env
+dr/*.env
+dr/controller/*.db
+dr/controller/*.db-wal
+dr/controller/*.db-shm
+*.local.yml
+*.local.md
+*.age
+*.db
+*.db-wal
+*.db-shm

@@ -17,10 +17,10 @@ that the Backrest/Restic repositories are reachable.
 | --- | --- |
 | RPO | 24 hours (database dumps at most 6 hours old inside a snapshot) |
 | RTO target | 4–8 hours |
-| Primary host | `RedServer`, Debian 12, Docker 20.10.24, `/srv` on a 1.8 TB disk |
-| Edge host | `CrimsonServer` (Tailscale/Headscale client, Komodo periphery, monitoring agent) |
-| Domain | `redriottank.com` (Cloudflare) |
-| Repositories | `local-repo-srv`, `GDrive-RedServer`, `miixzify` |
+| Primary host | `primary-node`, Debian 12, Docker 20.10.24, `/srv` on a 1.8 TB disk |
+| Edge host | `edge-node` (Tailscale/Headscale client, Komodo periphery, monitoring agent) |
+| Domain | `example.com` (Cloudflare) |
+| Repositories | `local-repo`, `remote-primary`, `remote-secondary` |
 | Recovery kit | VeraCrypt USB with Restic password and `rclone.conf` |
 
 The runbook covers the **primary node**. The edge node is covered in §10.
@@ -30,9 +30,9 @@ The runbook covers the **primary node**. The edge node is covered in §10.
 Before starting, confirm the USB contains:
 
 - [ ] Restic repository password(s) for all three repositories.
-- [ ] `rclone.conf` with the `gdrive` and `chitogeshared` remotes.
+- [ ] `rclone.conf` with the `remote-primary` and `remote-secondary` remotes.
 - [ ] Repository URIs and a recent Backrest config export.
-- [ ] GitHub access for `RedRiotTank/homelab` (SSH key or token).
+- [ ] GitHub access for `example-org/homelab` (SSH key or token).
 - [ ] Cloudflare account access and the `CF_API_TOKEN` used by DDNS.
 - [ ] Telegram bot token and chat ID (also inside the backup, but useful now).
 - [ ] Komodo passkey and `KOMODO_JWT_SECRET` (also in `/opt/core/komodo/.env`).
@@ -64,7 +64,7 @@ Restic password.
 ## 5. Phase B — Provision the replacement host
 
 1. Install Debian 12 (or the current stable equivalent).
-2. Create the `deployer` user with the same UID/GID if possible (`1001:1001` is
+2. Create the `deploy` user with the same UID/GID if possible (`1001:1001` is
    used by several bind-mounted services).
 3. Install Docker Engine and the Compose plugin.
 4. Install the recovery tooling: `restic`, `rclone`, `rsync`, `sqlite3`,
@@ -73,8 +73,8 @@ Restic password.
    - `/srv` on the large disk (1.8 TB or larger).
    - Root filesystem with enough space for Docker images and the restored
      `/var/lib/docker/volumes`.
-6. Configure timezone `Europe/Madrid`, NTP and the hostname `RedServer`.
-7. Restore or recreate SSH access for `deployer`.
+6. Configure timezone `Europe/Madrid`, NTP and the hostname `primary-node`.
+7. Restore or recreate SSH access for `deploy`.
 8. Do **not** copy `/etc/machine-id`, `/etc/docker/key.json` or the old SSH host
    keys from the backup. Generate new ones.
 9. Install any host-level prerequisites that are not in the backup:
@@ -93,15 +93,15 @@ shell only** (do not write them to disk):
 
 ```bash
 export RESTIC_PASSWORD='<from the recovery kit>'
-export RCLONE_CONFIG=/run/media/deployer/<usb>/rclone.conf
+export RCLONE_CONFIG=/run/media/deploy/<usb>/rclone.conf
 ```
 
 Verify each repository:
 
 ```bash
 restic -r /srv/backups/backrest_repo snapshots --no-lock
-restic -r rclone:gdrive:backups/redserver snapshots --no-lock
-restic -r rclone:chitogeshared:backrest_backup snapshots --no-lock
+restic -r rclone:remote-primary:backups/node-primary snapshots --no-lock
+restic -r rclone:remote-secondary:backrest_backup snapshots --no-lock
 ```
 
 If `--no-lock` is rejected by the installed Restic version, use a writable
@@ -149,10 +149,10 @@ paths.
    backup, so clone the repository first and then overlay the restored files
    (including gitignored local files):
    ```bash
-   git clone git@github.com:RedRiotTank/homelab.git /home/deployer/homelab
-   rsync -aHAX /restore/backup/homelab/ /home/deployer/homelab/
-   chown -R deployer:deployer /home/deployer/homelab
-   git -C /home/deployer/homelab status --short
+   git clone git@github.com:example-org/homelab.git /home/user/homelab
+   rsync -aHAX /restore/backup/homelab/ /home/user/homelab/
+   chown -R deploy:deploy /home/user/homelab
+   git -C /home/user/homelab status --short
    ```
    If GitHub is unreachable, restore the working tree and run `git init` plus
    the remote configuration manually.
@@ -183,7 +183,7 @@ paths.
    rsync -aHAX /restore/data/home-config/ /var/lib/docker/volumes/backrest_data/_data/home-config/
    rsync -aHAX /restore/data/host-config/ /var/lib/docker/volumes/backrest_data/_data/host-config/
    ```
-8. Restore the home configuration to `/home/deployer` (see §7.3).
+8. Restore the home configuration to `/home/user` (see §7.3).
 9. Restore `nextcloud_data` from a HeavyData snapshot:
    ```bash
    restic -r "$REMOTE_REPOSITORY" restore "$HEAVY_SNAP" \
@@ -212,23 +212,23 @@ The backup contains the staged home configuration under
 `/data/home-config/`, not a raw copy of the whole home directory. Restore:
 
 ```bash
-install -d -m 0700 /home/deployer/.ssh /home/deployer/.gnupg
-rsync -aHAX /restore/data/home-config/.ssh/ /home/deployer/.ssh/
-rsync -aHAX /restore/data/home-config/.gnupg/ /home/deployer/.gnupg/
-rsync -aHAX /restore/data/home-config/.config/ /home/deployer/.config/
-rsync -aHAX /restore/data/home-config/bin/ /home/deployer/bin/
+install -d -m 0700 /home/user/.ssh /home/user/.gnupg
+rsync -aHAX /restore/data/home-config/.ssh/ /home/user/.ssh/
+rsync -aHAX /restore/data/home-config/.gnupg/ /home/user/.gnupg/
+rsync -aHAX /restore/data/home-config/.config/ /home/user/.config/
+rsync -aHAX /restore/data/home-config/bin/ /home/user/bin/
 for f in .gitconfig .bashrc .bash_aliases .profile .selected_editor; do
-  cp -a "/restore/data/home-config/$f" "/home/deployer/$f"
+  cp -a "/restore/data/home-config/$f" "/home/user/$f"
 done
-cp -a /restore/data/home-config/alertmanager-telegram.local.yml /home/deployer/
-chown -R deployer:deployer /home/deployer/.ssh /home/deployer/.gnupg \
-  /home/deployer/.config /home/deployer/bin /home/deployer/.gitconfig \
-  /home/deployer/.bashrc /home/deployer/.bash_aliases /home/deployer/.profile \
-  /home/deployer/.selected_editor
-chmod 600 /home/deployer/alertmanager-telegram.local.yml
+cp -a /restore/data/home-config/alertmanager-telegram.local.yml /home/user/
+chown -R deploy:deploy /home/user/.ssh /home/user/.gnupg \
+  /home/user/.config /home/user/bin /home/user/.gitconfig \
+  /home/user/.bashrc /home/user/.bash_aliases /home/user/.profile \
+  /home/user/.selected_editor
+chmod 600 /home/user/alertmanager-telegram.local.yml
 ```
 
-`/home/deployer/.config/rclone/rclone.conf` is **not** in the backup. Copy it
+`/home/user/.config/rclone/rclone.conf` is **not** in the backup. Copy it
 from the VeraCrypt kit only when needed, and remove it afterwards if the host is
 not the normal backup host.
 
@@ -389,7 +389,7 @@ docker compose logs --tail=50
 
 ### 10.1 Cloudflare DNS and DDNS
 
-- Zone: `redriottank.com`.
+- Zone: `example.com`.
 - `cloudflare-ddns` runs every 5 minutes with `PROXIED=false` and updates the
   A record for the zone. The token is `CF_API_TOKEN` in the `proxy-stack` stack
   environment.
@@ -398,8 +398,8 @@ docker compose logs --tail=50
   records or CNAMEs to the apex.
 - After the new host has a public IP:
   ```bash
-  dig +short redriottank.com
-  dig +short monitoring.redriottank.com
+  dig +short example.com
+  dig +short monitoring.example.com
   ```
   If the records do not update, run the DDNS container manually and inspect its
   logs.
@@ -425,18 +425,18 @@ docker compose logs --tail=50
   `/opt`), database: `headscale_data` plus `sqlite/headscale.sqlite`.
 - Headplane config: `/opt/core/headscale/headplane-config/config.yaml`.
 - The `tailscale` container is a **Headscale client**:
-  `--login-server=https://vpn.redriottank.com`, state in `tailscale_data`.
+  `--login-server=https://vpn.example.com`, state in `tailscale_data`.
 - If the restored state is rejected, create a new pre-auth key:
   ```bash
   docker exec headscale headscale users list
   docker exec headscale headscale preauthkeys create --user <user> --expiration 24h
   docker exec tailscale tailscale up \
-    --login-server=https://vpn.redriottank.com \
-    --authkey=<key> --hostname=redserver
+    --login-server=https://vpn.example.com \
+    --authkey=<key> --hostname=node-primary
   ```
 - Verify with `docker exec tailscale tailscale status` and the Headplane UI.
 
-### 10.5 Edge node (CrimsonServer)
+### 10.5 Edge node (edge-node)
 
 The edge node runs:
 
@@ -523,10 +523,10 @@ restic -r "$REPO" mount /mnt/restic --no-lock --allow-other
 | AppFlowy MinIO volume | `/backup/docker_volumes/appflowy_minio_data` | HeavyData | `/var/lib/docker/volumes/appflowy_minio_data` |
 | Romm covers/resources | `/backup/opt/compose/romm/library/*/covers`, `/backup/opt/compose/romm/resources` | Excluded | Reindex from `/mnt/media` |
 | Nextcloud bundled code | `/backup/opt/compose/nextcloud/app_config/{apps,core,dist,3rdparty,lib,resources}` | Excluded | Recreated by the image |
-| `/home/deployer/homelab` | `/backup/homelab` | Core | `/home/deployer/homelab` |
+| `/home/user/homelab` | `/backup/homelab` | Core | `/home/user/homelab` |
 | Backrest dumps/scripts | `/data/dbdumps`, `/data/scripts` | Core | `backrest_data` volume |
 | Staged stack envs | `/data/stack-envs` | Core (Phase 1) | `backrest_data` volume |
-| Staged home config | `/data/home-config` | Core (Phase 1) | `/home/deployer` |
+| Staged home config | `/data/home-config` | Core (Phase 1) | `/home/user` |
 | Staged host config | `/data/host-config` | Core (Phase 1) | `/etc` whitelist |
 | Nextcloud files | `/backup/srv/nextcloud_data` | HeavyData | `/srv/nextcloud_data` |
 

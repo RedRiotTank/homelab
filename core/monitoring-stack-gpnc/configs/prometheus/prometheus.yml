@@ -67,3 +67,10 @@ scrape_configs:
         labels:
           instance: 'primary'
           node: 'primary'
+
+  # Phase 1 DR control plane is mobile. The target list is local deployment
+  # data (see dr-controller.yml.example); only the active candidate responds
+  # with dr_* metrics.
+  - job_name: dr-controller
+    file_sd_configs:
+      - files: [ '/etc/prometheus/targets/dr-controller.yml' ]

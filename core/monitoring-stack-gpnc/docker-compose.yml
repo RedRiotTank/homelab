@@ -159,39 +159,6 @@ services:
       <<: *default-labels
     logging: *default-logging
 
-  alertmanager-telegram-bot:
-    image: python:3.12-slim
-    container_name: alertmanager-telegram-bot
-    restart: unless-stopped
-    profiles:
-      - telegram-bot
-    command:
-      - python
-      - /app/telegram-bot.py
-    environment:
-      - ALERTMANAGER_URL=http://alertmanager:9093
-      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://prometheus:9090}
-      - BACKREST_STATUS_URL=${BACKREST_STATUS_URL:-http://backrest-exporter:9797/status}
-      - BACKREST_VERIFY_STATUS_URL=${BACKREST_VERIFY_STATUS_URL:-http://backrest-verify:9798/status}
-      - BOT_CONFIG_FILE=/config/alertmanager.yml
-      - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
-      - NODE_DISPLAY_NAMES=${NODE_DISPLAY_NAMES:-}
-      - TELEGRAM_API_URL=${TELEGRAM_API_URL:-https://api.telegram.org}
-      - POLL_TIMEOUT=${TELEGRAM_POLL_TIMEOUT:-50}
-      - TZ=${TIMEZONE:-UTC}
-    volumes:
-      - ./bot/telegram-bot.py:/app/telegram-bot.py:ro
-      - ${ALERTMANAGER_CONFIG_FILE:-./configs/alertmanager/alertmanager-fallback-config.yml}:/config/alertmanager.yml:ro
-    depends_on:
-      - alertmanager
-    cpus: ${MONITORING_CPUS:-0.5}
-    mem_limit: ${MONITORING_MEM_LIMIT:-512m}
-    networks:
-      - monitoring
-    labels:
-      <<: *default-labels
-    logging: *default-logging
-
   redis:
     image: redis:${REDIS_VERSION:-6}
     container_name: redis

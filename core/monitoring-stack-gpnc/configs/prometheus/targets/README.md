@@ -6,10 +6,12 @@ are supplied through `file_sd_configs` from local files mounted at
 
 - `node-exporter.yml`
 - `cadvisor.yml`
+- `dr-controller.yml`
 
 Only the `*.yml.example` files are committed. Copy each one to its real name
 (`node-exporter.yml.example` → `node-exporter.yml`,
-`cadvisor.yml.example` → `cadvisor.yml`) and fill in the targets for your edge
+`cadvisor.yml.example` → `cadvisor.yml`,
+`dr-controller.yml.example` → `dr-controller.yml`) and fill in the targets for your edge
 nodes. The real files are ignored by Git because they normally contain private
 hostnames or IP addresses.
 

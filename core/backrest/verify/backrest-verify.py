@@ -20,7 +20,7 @@ Environment:
   BACKREST_VERIFY_HOUR             default 4
   BACKREST_VERIFY_MINUTE           default 0
   BACKREST_VERIFY_TIMEZONE         default Europe/Madrid
-  BACKREST_VERIFY_REMOTE_ROTATION  default GDrive-RedServer,miixzify
+  BACKREST_VERIFY_REMOTE_ROTATION  default remote-primary,remote-secondary
   BACKREST_VERIFY_READ_DATA_PERCENT default 10
   BACKREST_VERIFY_MIN_FREE_GB      default 40
   BACKREST_VERIFY_MAX_SNAPSHOT_AGE_HOURS default 36
@@ -86,7 +86,7 @@ TIMEZONE = os.environ.get("BACKREST_VERIFY_TIMEZONE", "Europe/Madrid")
 ROTATION = [
     item.strip()
     for item in os.environ.get(
-        "BACKREST_VERIFY_REMOTE_ROTATION", "GDrive-RedServer,miixzify"
+        "BACKREST_VERIFY_REMOTE_ROTATION", "remote-primary,remote-secondary"
     ).split(",")
     if item.strip()
 ]
@@ -1048,14 +1048,14 @@ def run_drill(
             raise RuntimeError("no configured remote repositories for rotation")
         month = dt.datetime.now(tzinfo()).month
         selected_remote = rotation[month % len(rotation)]
-        default_repos = ["local-repo-srv", selected_remote]
+        default_repos = ["local-repo", selected_remote]
         restore_repos = repos_override or default_repos
         restore_repos = list(dict.fromkeys(repo for repo in restore_repos if repo))
         unknown = [repo for repo in restore_repos if repo not in repos]
         if unknown:
             raise RuntimeError("unknown repository: " + ", ".join(unknown))
-        if "local-repo-srv" not in repos:
-            raise RuntimeError("local-repo-srv is not configured")
+        if "local-repo" not in repos:
+            raise RuntimeError("local-repo is not configured")
 
         for repo_id in sorted(repos):
             repo = repos[repo_id]

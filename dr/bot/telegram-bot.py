@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Read-only Telegram bot for Prometheus Alertmanager.
+"""Telegram bot for homelab alerts and DR control.
 
-It uses the Telegram Bot API long polling, so it needs no inbound port or
-public domain. The bot token and default chat ID are read from the active
-Alertmanager config file, which avoids duplicating secrets in the stack
-environment.
+Runs permanently on edge-node. The existing read-only Alertmanager
+commands are kept, and the Phase 1 DR commands call the local dr-controller
+API. The same bot token/chat ID are reused from the existing Alertmanager
+configuration, optionally encrypted with age at rest.
 
 Commands:
-  /start, /help, /alerts, /silences, /status, /id, /backups, /verify
+  /start, /help, /alerts, /silences, /status, /id, /backups, /verify,
+  /containers, /dr_status, /dr_plan, /dr_approve, /dr_complete,
+  /dr_cancel, /dr_snooze, /dr_history
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -23,19 +26,66 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+from global_config import load_bot_config
+
 TELEGRAM_API = os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org").rstrip("/")
-ALERTMANAGER_URL = os.environ.get("ALERTMANAGER_URL", "http://alertmanager:9093").rstrip("/")
-PROMETHEUS_URL = os.environ.get("PROMETHEUS_URL", "http://prometheus:9090").rstrip("/")
+ALERTMANAGER_URL = os.environ.get(
+    "ALERTMANAGER_URL", "http://node-a:9093"
+).rstrip("/")
+PROMETHEUS_URL = os.environ.get(
+    "PROMETHEUS_URL", "http://node-a:9090"
+).rstrip("/")
 BACKREST_STATUS_URL = os.environ.get(
-    "BACKREST_STATUS_URL", "http://backrest-exporter:9797/status"
+    "BACKREST_STATUS_URL", "http://node-a:9797/status"
 ).rstrip("/")
 BACKREST_VERIFY_STATUS_URL = os.environ.get(
-    "BACKREST_VERIFY_STATUS_URL", "http://backrest-verify:9798/status"
+    "BACKREST_VERIFY_STATUS_URL", "http://node-a:9798/status"
 ).rstrip("/")
-CONFIG_FILE = os.environ.get("BOT_CONFIG_FILE", "/config/alertmanager.yml")
+CONFIG_FILE = os.environ.get(
+    "TELEGRAM_CONFIG_FILE",
+    os.environ.get("BOT_CONFIG_FILE", "/config/alertmanager.yml"),
+)
 ALLOWED_ENV = os.environ.get("TELEGRAM_ALLOWED_CHAT_IDS", "")
 NODE_NAMES_ENV = os.environ.get("NODE_DISPLAY_NAMES", "")
 POLL_TIMEOUT = int(os.environ.get("POLL_TIMEOUT", "50"))
+DR_CONTROLLER_URL = os.environ.get(
+    "DR_CONTROLLER_URL", "http://dr-controller:8787"
+).rstrip("/")
+DR_DEFAULT_NODE = os.environ.get("DR_DEFAULT_NODE", "node-primary")
+DR_DEFAULT_PROFILE = os.environ.get("DR_DEFAULT_PROFILE", "drill-core")
+DR_DEFAULT_TARGET = os.environ.get("DR_DEFAULT_TARGET", "crimson-kvm")
+DR_AGE_IDENTITY_FILE = os.environ.get("DR_AGE_IDENTITY_FILE", "")
+DR_ALLOWED_USER_IDS = {
+    int(item.strip())
+    for item in os.environ.get("DR_ALLOWED_USER_IDS", "").split(",")
+    if item.strip()
+}
+
+# The N-node inventory is the source of truth for read-only endpoints. Env vars
+# remain as a fallback for local testing and for older deployments.
+GLOBAL_CONFIG_PATH = os.environ.get("DR_GLOBAL_CONFIG", "/opt/dr/config.yml")
+try:
+    _bot_endpoints = load_bot_config(GLOBAL_CONFIG_PATH)
+except Exception as error:
+    print(
+        f"global config {GLOBAL_CONFIG_PATH} not loaded ({error}); "
+        "using environment endpoint fallbacks",
+        file=sys.stderr,
+        flush=True,
+    )
+    _bot_endpoints = {}
+if _bot_endpoints:
+    ALERTMANAGER_URL = _bot_endpoints.get("alertmanager", ALERTMANAGER_URL).rstrip("/")
+    PROMETHEUS_URL = _bot_endpoints.get("prometheus", PROMETHEUS_URL).rstrip("/")
+    BACKREST_STATUS_URL = _bot_endpoints.get(
+        "backrest_status", BACKREST_STATUS_URL
+    ).rstrip("/")
+    BACKREST_VERIFY_STATUS_URL = _bot_endpoints.get(
+        "backrest_verify", BACKREST_VERIFY_STATUS_URL
+    ).rstrip("/")
+    DR_CONTROLLER_URL = _bot_endpoints.get(
+        "dr_controller", DR_CONTROLLER_URL
+    ).rstrip("/")
 
 NODE_NAMES: dict[str, str] = {}
 for item in (part.strip() for part in NODE_NAMES_ENV.split(",")):
@@ -49,11 +99,48 @@ def log(message: str) -> None:
     print(message, flush=True)
 
 
-def read_telegram_settings() -> tuple[str, int]:
+def read_secret(path: str) -> str:
+    """Read a plain file or decrypt a .age file with the age CLI."""
+    if not path:
+        return ""
     try:
-        text = open(CONFIG_FILE, encoding="utf-8").read()
+        if path.endswith(".age"):
+            if not DR_AGE_IDENTITY_FILE:
+                raise RuntimeError("DR_AGE_IDENTITY_FILE is required for .age secrets")
+            completed = subprocess.run(
+                [
+                    "age",
+                    "--decrypt",
+                    "--identity",
+                    DR_AGE_IDENTITY_FILE,
+                    path,
+                ],
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if completed.returncode != 0:
+                raise RuntimeError(completed.stderr.strip() or "age decrypt failed")
+            return completed.stdout.strip()
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
     except OSError as error:
-        sys.exit(f"cannot read {CONFIG_FILE}: {error}")
+        raise RuntimeError(f"cannot read {path}: {error}") from error
+
+
+def read_telegram_settings() -> tuple[str, int]:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        token = read_secret(os.environ.get("TELEGRAM_BOT_TOKEN_FILE", ""))
+    chat_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if token and chat_raw:
+        return token, int(chat_raw)
+
+    try:
+        text = read_secret(CONFIG_FILE)
+    except Exception as error:
+        sys.exit(f"cannot read Telegram config {CONFIG_FILE}: {error}")
 
     token_match = re.search(r"bot_token:\s*'([^']+)'", text) or re.search(
         r'bot_token:\s*"([^"]+)"', text
@@ -62,7 +149,7 @@ def read_telegram_settings() -> tuple[str, int]:
     if not token_match or not chat_match:
         sys.exit(
             f"{CONFIG_FILE} does not define a Telegram bot_token and chat_id; "
-            "enable the telegram-bot profile only with a Telegram config."
+            "provide TELEGRAM_CONFIG_FILE or TELEGRAM_BOT_TOKEN/CHAT_ID."
         )
     return token_match.group(1).strip(), int(chat_match.group(1))
 
@@ -71,6 +158,9 @@ TOKEN, DEFAULT_CHAT_ID = read_telegram_settings()
 ALLOWED_CHATS = {
     int(item.strip()) for item in ALLOWED_ENV.split(",") if item.strip()
 } or {DEFAULT_CHAT_ID}
+DR_API_TOKEN = os.environ.get("DR_API_TOKEN", "").strip() or read_secret(
+    os.environ.get("DR_API_TOKEN_FILE", "")
+)
 
 
 def telegram(method: str, params: dict, timeout: int = 65) -> dict:
@@ -93,6 +183,34 @@ def prometheus(query: str) -> list[dict]:
     with urllib.request.urlopen(request, timeout=15) as response:
         payload = json.loads(response.read().decode())
     return (payload.get("data") or {}).get("result") or []
+
+
+def dr_api(method: str, path: str, payload: dict | None = None) -> dict:
+    """Call the local dr-controller API."""
+    headers = {"Accept": "application/json"}
+    if DR_API_TOKEN:
+        headers["Authorization"] = f"Bearer {DR_API_TOKEN}"
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        f"{DR_CONTROLLER_URL}{path}",
+        data=data,
+        headers=headers,
+        method=method.upper(),
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            raw = response.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode("utf-8", errors="replace")
+        try:
+            detail = json.loads(raw).get("detail", raw)
+        except json.JSONDecodeError:
+            detail = raw
+        raise RuntimeError(f"DR API {error.code}: {detail}") from error
 
 
 def escape(value: object) -> str:
@@ -542,6 +660,10 @@ def keyboard() -> str:
                     {"text": "📊 Status", "callback_data": "status"},
                 ],
                 [
+                    {"text": "🧪 DR status", "callback_data": "dr_status"},
+                    {"text": "🗓 Plan DR", "callback_data": f"dr_plan:{DR_DEFAULT_NODE}"},
+                ],
+                [
                     {"text": "🔄 Refresh alerts", "callback_data": "alerts"},
                 ],
             ]
@@ -595,8 +717,212 @@ def fetch_silences() -> list[dict]:
     return alertmanager("/api/v2/silences")
 
 
-def handle_command(chat_id: int, text: str) -> None:
-    command = text.split()[0].split("@")[0].lower()
+def format_dr_status(data: dict) -> str:
+    state = str(data.get("state") or "unknown")
+    icon = {
+        "idle": "🟢",
+        "due_soon": "🟠",
+        "overdue": "🔴",
+        "snoozed": "😴",
+        "awaiting_approval": "⏳",
+        "approved": "✅",
+    }.get(state, "⚪")
+    lines = [
+        f"{icon} <b>DR status</b>: {escape(state.replace('_', ' ').upper())}",
+        f"Last success: <b>{escape(data.get('last_successful_drill_at_display') or 'never')}</b>",
+        f"Next due: <b>{escape(data.get('next_due_at_display') or 'unknown')}</b>",
+    ]
+    days = int(data.get("days_until", 0))
+    if days < 0:
+        lines.append(f"Overdue by <b>{abs(days)}</b> day(s).")
+    elif days == 0:
+        lines.append("Due <b>today</b>.")
+    else:
+        lines.append(f"Days remaining: <b>{days}</b>.")
+    if data.get("snoozed_until"):
+        lines.append(f"Snoozed until: {escape(data['snoozed_until'])}")
+    active = data.get("active_drill")
+    if active:
+        lines.append(
+            f"Active drill: <code>{escape(active.get('id'))}</code> "
+            f"({escape(active.get('node'))}, {escape(active.get('profile'))}, "
+            f"{escape(active.get('status'))})"
+        )
+    lines.append(
+        "\n<i>Phase 1 is non-destructive. No drill starts automatically.</i>"
+    )
+    return "\n".join(lines)
+
+
+def format_dr_plan(payload: dict) -> str:
+    drill = payload.get("drill") or payload
+    return (
+        "🗓 <b>DR plan created</b>\n"
+        f"ID: <code>{escape(drill.get('id'))}</code>\n"
+        f"Node: <b>{escape(drill.get('node'))}</b>\n"
+        f"Profile: <b>{escape(drill.get('profile'))}</b>\n"
+        f"Target: <b>{escape(drill.get('target'))}</b>\n"
+        f"Status: <b>{escape(drill.get('status'))}</b>\n\n"
+        f"To approve, type:\n"
+        f"<code>/dr_approve {escape(drill.get('id'))} {escape(drill.get('node'))}</code>\n\n"
+        "<i>Approval only records state in Phase 1. It does not stage, cut over, "
+        "stop services or change DNS.</i>"
+    )
+
+
+def format_dr_history(payload: dict) -> str:
+    drills = payload.get("drills") or []
+    if not drills:
+        return "📭 No DR plans recorded."
+    lines = ["🗂 <b>DR history</b>"]
+    for drill in drills[:10]:
+        lines.append(
+            f"• <code>{escape(drill.get('id'))}</code> · "
+            f"{escape(drill.get('node'))} · {escape(drill.get('profile'))} · "
+            f"<b>{escape(drill.get('status'))}</b>"
+        )
+    return "\n".join(lines)
+
+
+def handle_dr_command(
+    chat_id: int,
+    command: str,
+    args: list[str],
+    user_id: int | None,
+) -> bool:
+    if not command.startswith("/dr_"):
+        return False
+    if not DR_ALLOWED_USER_IDS or user_id not in DR_ALLOWED_USER_IDS:
+        send(
+            chat_id,
+            "❌ Your Telegram user is not authorized for DR actions.",
+            with_keyboard=False,
+        )
+        return True
+
+    try:
+        if command in ("/dr_help", "/dr_status"):
+            if command == "/dr_help":
+                send(
+                    chat_id,
+                    "🧪 <b>DR commands</b>\n\n"
+                    f"/dr_status\n"
+                    f"/dr_plan &lt;node&gt; [profile] [target]\n"
+                    f"/dr_approve &lt;id&gt; &lt;node&gt;\n"
+                    f"/dr_complete &lt;id&gt; &lt;node&gt; pass|fail\n"
+                    f"/dr_cancel &lt;id&gt;\n"
+                    f"/dr_snooze [days]\n"
+                    f"/dr_history\n\n"
+                    "<i>No drill starts automatically. Approval requires typing "
+                    "the node name; it does not execute recovery in Phase 1.</i>",
+                )
+            else:
+                send(chat_id, format_dr_status(dr_api("GET", "/api/v1/status")))
+            return True
+        if command == "/dr_plan":
+            node = args[0] if args else DR_DEFAULT_NODE
+            profile = args[1] if len(args) > 1 else DR_DEFAULT_PROFILE
+            target = args[2] if len(args) > 2 else DR_DEFAULT_TARGET
+            payload = dr_api(
+                "POST",
+                "/api/v1/drills",
+                {
+                    "node": node,
+                    "profile": profile,
+                    "target": target,
+                    "requested_by": user_id,
+                },
+            )
+            send(chat_id, format_dr_plan(payload))
+            return True
+        if command == "/dr_approve":
+            if len(args) < 2:
+                send(chat_id, "Usage: /dr_approve <id> <node>", with_keyboard=False)
+                return True
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/approve",
+                {"user_id": user_id, "confirm": args[1]},
+            )
+            drill = payload.get("drill") or payload
+            send(
+                chat_id,
+                f"✅ Approval recorded for <code>{escape(drill.get('id'))}</code>.\n"
+                "Phase 1 does not execute recovery actions.",
+            )
+            return True
+        if command == "/dr_complete":
+            if len(args) < 3:
+                send(
+                    chat_id,
+                    "Usage: /dr_complete <id> <node> pass|fail",
+                    with_keyboard=False,
+                )
+                return True
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/complete",
+                {
+                    "user_id": user_id,
+                    "confirm": args[1],
+                    "result": args[2],
+                },
+            )
+            drill = payload.get("drill") or payload
+            send(
+                chat_id,
+                f"📝 Result recorded for <code>{escape(drill.get('id'))}</code>: "
+                f"<b>{escape(drill.get('result'))}</b>.",
+            )
+            return True
+        if command == "/dr_cancel":
+            if not args:
+                send(chat_id, "Usage: /dr_cancel <id>", with_keyboard=False)
+                return True
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/cancel",
+                {"user_id": user_id},
+            )
+            drill = payload.get("drill") or payload
+            send(
+                chat_id,
+                f"🛑 Plan <code>{escape(drill.get('id'))}</code> cancelled.",
+            )
+            return True
+        if command == "/dr_snooze":
+            days = None
+            if args:
+                try:
+                    days = int(args[0])
+                except ValueError:
+                    send(chat_id, "Usage: /dr_snooze [days 1-90]")
+                    return True
+            payload = dr_api(
+                "POST",
+                "/api/v1/snooze",
+                {"user_id": user_id, "days": days},
+            )
+            send(
+                chat_id,
+                f"😴 Reminders snoozed for {payload.get('days')} day(s) "
+                f"until {escape(payload.get('snoozed_until'))}.",
+            )
+            return True
+        if command == "/dr_history":
+            send(chat_id, format_dr_history(dr_api("GET", "/api/v1/drills")))
+            return True
+    except Exception as error:
+        send(chat_id, f"❌ DR command failed: {escape(error)}", with_keyboard=False)
+        return True
+    send(chat_id, "Use /dr_help to see DR commands.", with_keyboard=False)
+    return True
+
+
+def handle_command(chat_id: int, text: str, user_id: int | None = None) -> None:
+    parts = text.split()
+    command = parts[0].split("@", 1)[0].lower()
+    args = parts[1:]
     if command == "/id":
         send(chat_id, f"🆔 <code>{chat_id}</code>", with_keyboard=False)
         return
@@ -606,16 +932,27 @@ def handle_command(chat_id: int, text: str) -> None:
     if command in ("/start", "/help"):
         send(
             chat_id,
-            "🤖 <b>Homelab alerts</b>\n"
-            "I can show the current Alertmanager state.\n\n"
+            "🤖 <b>Homelab alerts + DR</b>\n"
+            "I can show Alertmanager state and manage the DR plan lifecycle.\n\n"
             "🔥 /alerts — active alerts\n"
             "📦 /containers — all containers and limits\n"
             "💾 /backups — Backrest plan status\n"
             "🧪 /verify — monthly restore drill result\n"
             "🔕 /silences — active silences\n"
             "📊 /status — Alertmanager version and uptime\n"
-            "🆔 /id — this chat ID",
+            "🆔 /id — this chat ID\n\n"
+            "🧪 <b>DR</b>\n"
+            "/dr_status — countdown and current state\n"
+            "/dr_plan &lt;node&gt; [profile] [target] — create a plan (no execution)\n"
+            "/dr_approve &lt;id&gt; &lt;node&gt; — record approval\n"
+            "/dr_complete &lt;id&gt; &lt;node&gt; pass|fail — manual result\n"
+            "/dr_cancel &lt;id&gt; — cancel a pending plan\n"
+            "/dr_snooze [days] — snooze reminders\n"
+            "/dr_history — recent DR plans\n\n"
+            "<i>Phase 1 is non-destructive. No drill starts automatically.</i>",
         )
+    elif handle_dr_command(chat_id, command, args, user_id):
+        return
     elif command == "/alerts":
         try:
             send(chat_id, format_alerts(fetch_alerts()))
@@ -654,6 +991,7 @@ def handle_callback(callback: dict) -> None:
     chat_id = ((callback.get("message") or {}).get("chat") or {}).get("id")
     if chat_id is None:
         return
+    user_id = (callback.get("from") or {}).get("id")
     telegram("answerCallbackQuery", {"callback_query_id": callback["id"]})
     if not is_allowed(chat_id):
         log(f"ignored callback from unauthorized chat {chat_id}")
@@ -674,6 +1012,10 @@ def handle_callback(callback: dict) -> None:
         send(chat_id, format_silences(fetch_silences()))
     elif data == "status":
         send(chat_id, format_status())
+    elif data == "dr_status":
+        handle_dr_command(chat_id, "/dr_status", [], user_id)
+    elif isinstance(data, str) and data.startswith("dr_plan:"):
+        handle_dr_command(chat_id, "/dr_plan", [data.split(":", 1)[1]], user_id)
 
 
 def setup_commands() -> None:
@@ -684,6 +1026,13 @@ def setup_commands() -> None:
         {"command": "verify", "description": "Show restore verification result"},
         {"command": "silences", "description": "Show active silences"},
         {"command": "status", "description": "Alertmanager status and uptime"},
+        {"command": "dr_status", "description": "DR countdown and state"},
+        {"command": "dr_plan", "description": "Create a DR plan (no execution)"},
+        {"command": "dr_approve", "description": "Approve a DR plan with typed node"},
+        {"command": "dr_complete", "description": "Record a manual DR result"},
+        {"command": "dr_cancel", "description": "Cancel a DR plan"},
+        {"command": "dr_snooze", "description": "Snooze DR reminders"},
+        {"command": "dr_history", "description": "Recent DR plans"},
         {"command": "help", "description": "Show available commands"},
         {"command": "id", "description": "Show this chat ID"},
     ]
@@ -731,7 +1080,11 @@ def poll() -> None:
             try:
                 if "message" in update and update["message"].get("text"):
                     message = update["message"]
-                    handle_command(message["chat"]["id"], message["text"])
+                    handle_command(
+                        message["chat"]["id"],
+                        message["text"],
+                        user_id=(message.get("from") or {}).get("id"),
+                    )
                 elif "callback_query" in update:
                     handle_callback(update["callback_query"])
             except Exception as error:

@@ -37,7 +37,7 @@ All services here join a single Docker network literally named `monitoring`, cre
 Despite the name, joining `monitoring`/`monitoring_net` is **not** what makes Promtail or Prometheus pick up another stack's container:
 
 - **Promtail** discovers every container through the mounted Docker socket (`docker_sd_configs` in `configs/promtail/promtail.yaml`) and reads its log files straight off disk — it never talks to the target container over the network. What actually routes a container's logs correctly is the `logging` / `logging_jobname` **labels**, not network membership.
-- **Prometheus** only scrapes the exact targets listed in `configs/prometheus/prometheus.yml` (`prometheus`, `alertmanager`, `node-exporter`, `cadvisor`, `backrest-exporter`, `backrest-verify`, local and the remote-node targets over the private network). It never scrapes adguard, vaultwarden, headscale, komodo, or any other app container, and it never talks to Backrest directly; the exporter does that. Regardless of which network they are on, unsupported app containers are not scraped.
+- **Prometheus** only scrapes the exact targets listed in `configs/prometheus/prometheus.yml` (`prometheus`, `alertmanager`, `node-exporter`, `cadvisor`, `backrest-exporter`, `backrest-verify`, `dr-controller`, local and the remote-node targets over the private network). It never scrapes adguard, vaultwarden, headscale, komodo, or any other app container, and it never talks to Backrest directly; the exporter does that. Regardless of which network they are on, unsupported app containers are not scraped.
 
 So for other stacks in this repository, attaching to `monitoring_net` is effectively decorative for telemetry purposes — harmless to keep (e.g. useful for `docker exec <container> curl http://loki:3100/ready` while debugging), but it is the `logging`/`logging_jobname` labels alone that make Promtail ship a container's logs, not the network attachment.
 
@@ -112,7 +112,7 @@ monitoring-stack-gpnc/
 | `MONITORING_MEM_LIMIT` | `512m` | Default memory limit for the stack. |
 | `PROMETHEUS_MEM_LIMIT` | `1g` | Prometheus-specific memory limit; overrides `MONITORING_MEM_LIMIT` for the Prometheus container. |
 | `ALERTMANAGER_CONFIG_FILE` | `./configs/alertmanager/alertmanager-fallback-config.yml` | Alertmanager config mounted at `/etc/alertmanager/config.yml`. Point it at a private file to use Telegram or email. |
-| `TIMEZONE` | `UTC` | Timezone used by the Telegram bot for displayed backup and alert times. |
+| `TIMEZONE` | `UTC` | Timezone used by Alertmanager/alert display. The unified Telegram bot sets its own TZ on edge-node. |
 | `GRAFANA_PORT` / `PROMETHEUS_PORT` / `ALERTMANAGER_PORT` / `ALERT_RECEIVER_PORT` / `REDIS_PORT` | `127.0.0.1:<port>` | Host bindings for management ports. Keep them on loopback when running behind [proxy-stack](../proxy-stack/README.md). |
 | `LOKI_PORT` | `3100` | Loki push/query port. It must be reachable from every Promtail instance; restrict access with a private network or firewall. |
 | `GRAFANA_DATA_VOLUME` / `PROMETHEUS_DATA_VOLUME` / `LOKI_DATA_VOLUME` | `monitoring-stack-gpnc_grafana-data` / `..._prometheus-data` / `..._loki-data` | Names of the pre-existing **external** volumes (see prerequisite below). |
@@ -166,8 +166,8 @@ make open    # opens http://localhost:3000/ (Grafana)
 ### 5. Verify the deployment
 
 - **Grafana datasources:** `http://<host>:3000` (or your domain) → Connections → Data sources. Prometheus, Alertmanager, and Loki should all show green/working.
-- **Prometheus targets:** `http://<host>:9090/targets` → confirm `prometheus`, `alertmanager`, the local `node-exporter`/`cadvisor`, and every edge-node target you configured are all `UP`.
-- **Dashboards:** the three pre-provisioned dashboards (Node Metrics, Container Metrics, Log Search) should appear automatically in Grafana without manual import.
+- **Prometheus targets:** `http://<host>:9090/targets` → confirm `prometheus`, `alertmanager`, the local `node-exporter`/`cadvisor`, `dr-controller`, and every edge-node target you configured are all `UP`.
+- **Dashboards:** the four pre-provisioned dashboards (Node Metrics, Container Metrics, Log Search and Backup Verification) should appear automatically in Grafana without manual import. Backup Verification includes the Phase 1 **Disaster Recovery (DR)** countdown and control links.
 
 ## Specific Notes
 
@@ -202,6 +202,19 @@ Telegram notification. The monthly restore drill and its own alerts are added in
 the verification phases described in
 [`docs/backup-verification.md`](../../docs/backup-verification.md).
 
+### DR control plane (Phase 1)
+
+The `dr-controller` runs on the active control-plane candidate
+(`edge-node` priority 1, `primary-node` priority 2/passive) and exposes `dr_*`
+metrics on port `8787`. Prometheus scrapes both candidates with the
+`dr-controller` job; only the active one responds. The `Backup Verification`
+dashboard contains the 2-month countdown and links to the unified bot. Phase 1
+is non-destructive and never starts a drill automatically. The candidate
+inventory and handover live in [`dr/config.example.yml`](../../dr/config.example.yml) and
+[`dr/handover/`](../../dr/handover/). See
+[`dr/controller/README.md`](../../dr/controller/README.md) and
+[`docs/dr-design.md`](../../docs/dr-design.md).
+
 To activate one:
 
 1. Copy the chosen template to a private location, for example
@@ -219,64 +232,37 @@ To activate one:
      -d '[{"labels":{"alertname":"TestAlert","severity":"warning"},"annotations":{"summary":"Test notification"}}]'
    ```
 
-Telegram: create a bot with `@BotFather`, copy its token, and get the chat ID
-from `https://api.telegram.org/bot<TOKEN>/getUpdates` after sending the bot a
-message. Email: use your provider's SMTP host/port and an app-specific
-password; the template enables STARTTLS.
+Telegram: if you do not already have one, create a bot with `@BotFather`, copy
+its token, and get the chat ID from
+`https://api.telegram.org/bot<TOKEN>/getUpdates` after sending the bot a
+message. The homelab reuses this same token in the unified `dr-bot` on
+edge-node; do not create a second bot. Email: use your provider's SMTP
+host/port and an app-specific password; the template enables STARTTLS.
 
 The active config file is `/etc/alertmanager/config.yml`, mounted from the file
 selected by `ALERTMANAGER_CONFIG_FILE`. The `alertmanager.yml` shipped inside
 the image is not used. Full alert labels remain available in the Alertmanager
 UI and the UAR; notification messages are kept concise.
 
-### Telegram Query Bot (Optional)
+### Telegram bot moved to edge-node
 
-Alertmanager's Telegram integration only **sends** messages. For on-demand
-queries, the stack includes a small read-only bot in `bot/telegram-bot.py`:
+The on-demand Telegram bot no longer runs in this stack. It now runs on
+`edge-node` as `dr/bot/telegram-bot.py` so it survives a primary-node DR drill.
+It keeps all existing read-only commands (`/alerts`, `/containers`, `/backups`,
+`/verify`, `/silences`, `/status`, `/help`, `/id`) and adds the DR commands
+(`/dr_status`, `/dr_plan`, `/dr_approve`, `/dr_complete`, `/dr_cancel`,
+`/dr_snooze`, `/dr_history`).
 
-- `/alerts` — active alerts grouped by node, with severity, device and container.
-- `/containers` — every container, grouped by node, with CPU, memory and limits.
-- `/backups` — Backrest plan status, last success, next run, 30-day counts and the last repository check per repo.
-- `/verify` — last monthly restore drill result, restored size, failed checks and countdown to the next drill.
-- `/silences` — active silences and their matchers.
-- `/status` — Alertmanager version, uptime and cluster state.
-- `/help`, `/id` — command list and current chat ID.
+The bot points its read-only URLs to primary-node over Tailscale
+(`<tailnet-ip>:9093`, `<tailnet-ip>:9090`, `<tailnet-ip>:9797`, `<tailnet-ip>:9798`) and
+calls the local `dr-controller` API at `http://dr-controller:8787`. It reuses the
+same Telegram token/chat ID as this stack, encrypted with age on edge-node.
 
-The bot uses inline buttons (`Alerts`, `Silences`, `Status`, `Refresh`) and long
-polling, so it needs no inbound port or public domain. It reads the bot token
-and default chat ID from the same `ALERTMANAGER_CONFIG_FILE` used by
-Alertmanager, so there is no second secret to manage. `TELEGRAM_ALLOWED_CHAT_IDS`
-can add extra comma-separated chats; it defaults to the configured chat ID.
-
-Alerts carry a `node` label (`primary` for the local targets, the configured
-name for each remote target). The bot groups by that label. To show friendly
-host names, set `NODE_DISPLAY_NAMES` in the stack environment:
-
-```env
-NODE_DISPLAY_NAMES=primary:primary-node,edge-node:edge-node-1
-```
-
-Enable it with the `telegram-bot` profile:
-
-```env
-COMPOSE_PROFILES=telegram-bot
-```
-
-Optional bot variables:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `TELEGRAM_ALLOWED_CHAT_IDS` | configured chat ID | Extra comma-separated chats allowed to use the bot. |
-| `NODE_DISPLAY_NAMES` | empty | Map node labels to display names, e.g. `primary:primary-node,edge-node:edge-node-1`. |
-| `PROMETHEUS_URL` | `http://prometheus:9090` | Prometheus endpoint for `/containers`. |
-| `BACKREST_STATUS_URL` | `http://backrest-exporter:9797/status` | Backrest exporter endpoint for `/backups`. |
-| `BACKREST_VERIFY_STATUS_URL` | `http://backrest-verify:9798/status` | Verification service endpoint for `/verify`. |
-| `TZ` | `${TIMEZONE:-UTC}` | Timezone for displayed times. |
-
-Then recreate the stack (or just the new service). The service is disabled by
-default. It is read-only: it can list alerts and silences but cannot create or
-delete silences. Only one process should call Telegram `getUpdates` for a bot
-token; stop manual `getUpdates` calls while the bot is running.
+**Do not run the old `alertmanager-telegram-bot` container at the same time as
+the new `dr-bot`.** Only one process may call Telegram `getUpdates` for a token.
+Stop the old service before starting the new one; see
+[`dr/bot/README.md`](../../dr/bot/README.md) and
+[`dr/controller/README.md`](../../dr/controller/README.md).
 
 The container memory/CPU rules evaluate every container that has a cgroup limit, not just this monitoring stack. Containers without a CPU or memory limit are skipped by those rules because a percentage of “unlimited” is meaningless. Filesystem rules cover the host filesystems reported by node-exporter. `NodeDown` alerts when Prometheus cannot scrape a node-exporter target for more than 2 minutes, so an unreachable node is reported as well. `NodeHighCpuUsage` and `NodeHighMemoryUsage` warn when a node stays above 90% CPU or memory usage for 10 minutes.
 

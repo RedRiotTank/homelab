@@ -31,8 +31,8 @@ environment on another server.
 | --- | --- |
 | Monthly depth | Full restore + static validation. **No Docker socket** is mounted into `backrest-verify`. |
 | Container-level validation | Reserved for the quarterly clean-room drill on a disposable host/VM. |
-| Remote rotation | Even months: `GDrive-RedServer`. Odd months: `miixzify`. Local repo is restored every month. |
-| Local HeavyData plan | **Not added.** `/srv/nextcloud_data` and `local-repo-srv` share the same physical disk, so a local copy adds no disk-failure redundancy. The two cloud copies are the protection. |
+| Remote rotation | Even months: `remote-primary`. Odd months: `remote-secondary`. Local repo is restored every month. |
+| Local HeavyData plan | **Not added.** `/srv/nextcloud_data` and `local-repo` share the same physical disk, so a local copy adds no disk-failure redundancy. The two cloud copies are the protection. |
 | Recovery kit | External VeraCrypt USB. Contains the Restic repository password and `rclone.conf`. **Do not store `rclone.conf` in the backup.** |
 | Home directory | Include `.ssh`, `.gnupg`, `bin`, shell dotfiles, selected `.config`, and the Telegram Alertmanager config. Exclude caches, history, editor data and `rclone.conf`. |
 | Obsolete repo | `/srv/backrest_repo` is obsolete. Scripts and docs ignore it; delete it manually later. |
@@ -45,9 +45,9 @@ environment on another server.
 
 | Repository | URI | Plans | Last snapshot |
 | --- | --- | --- | --- |
-| `local-repo-srv` | `/repos/external/backrest_repo` (`/srv/backups/backrest_repo`) | Core only | 2026-11-24 02:00 |
-| `GDrive-RedServer` | `rclone:gdrive:backups/redserver` | Core + HeavyData | 2026-11-24 02:30 / 06:00 |
-| `miixzify` | `rclone:chitogeshared:backrest_backup` | Core + HeavyData | 2026-11-24 03:00 / 06:30 |
+| `local-repo` | `/repos/external/backrest_repo` (`/srv/backups/backrest_repo`) | Core only | 2026-11-24 02:00 |
+| `remote-primary` | `rclone:remote-primary:backups/node-primary` | Core + HeavyData | 2026-11-24 02:30 / 06:00 |
+| `remote-secondary` | `rclone:remote-secondary:backrest_backup` | Core + HeavyData | 2026-11-24 03:00 / 06:30 |
 
 Core plans (one per repository) run daily at 02:00, 02:30 and 03:00 and include:
 
@@ -122,11 +122,11 @@ After the slim change, all pre-slim snapshots were removed with an explicit
 
 | Repository | Before | After | Remaining snapshots |
 | --- | ---: | ---: | --- |
-| `local-repo-srv` | 14.6 GiB | **516.5 MiB** | `ccbe0a4f` (Core) |
-| `GDrive-RedServer` | 16.833 GiB | **7.867 GiB** | `d2661153` (Core), `3ca5dd9d` (Heavy) |
-| `miixzify` | 16.692 GiB | **7.867 GiB** | `0d69c0ec` (Core), `0f81c337` (Heavy) |
+| `local-repo` | 14.6 GiB | **516.5 MiB** | `ccbe0a4f` (Core) |
+| `remote-primary` | 16.833 GiB | **7.867 GiB** | `d2661153` (Core), `3ca5dd9d` (Heavy) |
+| `remote-secondary` | 16.692 GiB | **7.867 GiB** | `0d69c0ec` (Core), `0f81c337` (Heavy) |
 
-The `GDrive` and `miixzify` figures are the compressed/deduplicated repository
+The `remote-primary` and `remote-secondary` figures are the compressed/deduplicated repository
 sizes reported by `restic stats`. Old pre-slim restore points no longer exist;
 the new daily retention starts from these snapshots.
 
@@ -136,7 +136,7 @@ the new daily retention starts from these snapshots.
 | --- | --- | --- | --- |
 | Docker named volumes | `/var/lib/docker/volumes` | Core | Small state volumes only; exclusions in §4.1 |
 | Infrastructure and app config trees | `/opt` (except `/opt/stacks`) | Core | Config and tiny state; bulk paths listed below are excluded |
-| Homelab Git working tree | `/home/deployer/homelab` | Core | Includes gitignored local files such as Prometheus target files. The `.git` directory is excluded; GitHub is the history source. |
+| Homelab Git working tree | `/home/user/homelab` | Core | Includes gitignored local files such as Prometheus target files. The `.git` directory is excluded; GitHub is the history source. |
 | SQLite/DB dumps and helper scripts | `/data/dbdumps`, `/data/scripts` | Core | Generated inside the Backrest volume |
 | Nextcloud user files | `/srv/nextcloud_data` | HeavyData (cloud only) | Intentionally absent from the local repo |
 | Nextcloud database | `/opt/compose/nextcloud/db_data` | Core dump (`nextcloud-postgres.dump`) | Volume excluded; logical dump restored |
@@ -148,7 +148,7 @@ the new daily retention starts from these snapshots.
 | Romm database | `/opt/compose/romm/database` | Core dump (`romm-mariadb.sql.gz`) | Volume excluded |
 | AppFlowy MinIO files | `appflowy_minio_data` | HeavyData (cloud only) | User files, not configuration |
 | AdGuard query log | `adguard_work` | Excluded | Runtime logs; configuration remains in `adguard_conf` |
-| Home configuration and SSH keys | `/home/deployer` selected paths | Core (`/data/home-config`) | See §5.3 |
+| Home configuration and SSH keys | `/home/user` selected paths | Core (`/data/home-config`) | See §5.3 |
 | Stack `.env` files rendered by Komodo | `/opt/stacks/**/.env` | Komodo MongoDB dump + `/data/stack-envs` | `/opt/stacks` is excluded from Restic; the hook stages a copy |
 | Komodo database / stack definitions | `komodo_mongo_data` | `komodo-mongo.archive.gz` | Volume excluded, logical dump included |
 | Private Prometheus targets | `core/monitoring-stack-gpnc/configs/prometheus/targets/*.yml` | Core | Source copy lives in the homelab working tree |
@@ -220,7 +220,7 @@ real files:
 /opt/stacks/nextcloud/compose/nextcloud/.env
 /opt/stacks/proxy-stack/core/proxy-stack/.env
 /opt/stacks/romm/compose/romm/.env
-/opt/stacks/tailscale-redserver/core/tailscale-client/.env
+/opt/stacks/tailscale-node-primary/core/tailscale-client/.env
 /opt/stacks/vaultwarden/core/vaultwarden/.env
 ```
 
@@ -241,17 +241,17 @@ or on a running Komodo instance. Both copies are validated by the drill.
 
 | File | Coverage | Action |
 | --- | --- | --- |
-| `/home/deployer/alertmanager-telegram.local.yml` | `/data/home-config` | Restore to `/home/deployer/`; required for the existing Telegram bot |
-| `/home/deployer/.config/rclone/rclone.conf` | **Not covered by design** | Keep only in the VeraCrypt recovery kit |
-| `/home/deployer/.ssh/*` | `/data/home-config/.ssh` | Restore with `deployer` ownership |
-| `/home/deployer/.gnupg/*` | `/data/home-config/.gnupg` | Restore with `deployer` ownership |
-| `/home/deployer/homelab` | Covered | No change |
+| `/home/user/alertmanager-telegram.local.yml` | `/data/home-config` | Restore to `/home/user/`; required for the existing Telegram bot |
+| `/home/user/.config/rclone/rclone.conf` | **Not covered by design** | Keep only in the VeraCrypt recovery kit |
+| `/home/user/.ssh/*` | `/data/home-config/.ssh` | Restore with `deploy` ownership |
+| `/home/user/.gnupg/*` | `/data/home-config/.gnupg` | Restore with `deploy` ownership |
+| `/home/user/homelab` | Covered | No change |
 | `/opt/core/komodo/.env` | Covered | Contains `KOMODO_JWT_SECRET` and `KOMODO_PASSKEY` |
 | `/opt/compose/*/.env` | Covered | Hand-managed / legacy stack copies |
 | `/opt/stacks/**/.env` | Komodo DB + `/data/stack-envs` | Mirrored under `opt/stacks/...` with a manifest |
 
 The Telegram bot token and chat ID live in
-`/home/deployer/alertmanager-telegram.local.yml`, referenced by
+`/home/user/alertmanager-telegram.local.yml`, referenced by
 `ALERTMANAGER_CONFIG_FILE` in the monitoring stack `.env`. If that file is lost,
 the bot can be recreated with BotFather, but the existing chat history and bot
 identity are lost. It must be in the backup.
@@ -336,7 +336,7 @@ The service follows the existing conventions:
 volumes:
   - backrest_config:/config:ro
   - ${BACKREST_REPO_DIR:-/srv/backups}:/repos/external:ro
-  - ${HOST_RCLONE_CONFIG_DIR:-/home/deployer/.config/rclone}:/rclone:ro
+  - ${HOST_RCLONE_CONFIG_DIR:-/home/user/.config/rclone}:/rclone:ro
   - ${HOST_BACKREST_VERIFY_SCRATCH_DIR:-/var/tmp/backrest-verify}:/verify/scratch
   - backrest_verify_data:/verify/state
 ```
@@ -356,7 +356,7 @@ repository on `/srv`; it needs roughly 40 GiB free.
 | `BACKREST_VERIFY_HOUR` | `4` | Hour in local time |
 | `BACKREST_VERIFY_MINUTE` | `0` | Minute |
 | `BACKREST_VERIFY_TIMEZONE` | `Europe/Madrid` | Scheduler timezone |
-| `BACKREST_VERIFY_REMOTE_ROTATION` | `GDrive-RedServer,miixzify` | Repos alternated by month |
+| `BACKREST_VERIFY_REMOTE_ROTATION` | `remote-primary,remote-secondary` | Repos alternated by month |
 | `BACKREST_VERIFY_READ_DATA_PERCENT` | `10` | `restic check --read-data-subset` percentage |
 | `BACKREST_VERIFY_MIN_FREE_GB` | `40` | Abort if scratch free space is lower |
 | `BACKREST_VERIFY_MAX_SNAPSHOT_AGE_HOURS` | `36` | Maximum snapshot age |
@@ -463,8 +463,8 @@ recorded as `skip`, not silently ignored. Any `fail` makes the run fail.
   "next_run": 1798099200,
   "result": "pass",
   "duration_seconds": 1830,
-  "repo": "GDrive-RedServer",
-  "rotation": ["local-repo-srv", "GDrive-RedServer"],
+  "repo": "remote-primary",
+  "rotation": ["local-repo", "remote-primary"],
   "snapshots": {
     "core": "2f574dad",
     "heavy": "5c25c5ec"
@@ -548,7 +548,8 @@ immediately. `BackupVerificationDown` uses `for: 10m`.
 
 ### 9.1 Telegram
 
-Implemented in `core/monitoring-stack-gpnc/bot/telegram-bot.py`:
+Implemented in the unified bot, now at `dr/bot/telegram-bot.py` and running on
+`edge-node` (same token/chat as the previous Alertmanager bot):
 
 - `/verify` command and a `🧪 Verify` keyboard button.
 - `/verify` added to the help text and to the Telegram commands menu.
@@ -560,12 +561,12 @@ Current output shape:
 🧪 Backup verification
 Last: ✅ PASS · 2026-11-23 23:00 · 54s
 Last success: 31m ago
-Remote: miixzify (rotation)
+Remote: remote-secondary (rotation)
 Restored: 90.1 MiB · 1,166 files
 Checks: 29 passed · 0 failed
 Next: 2026-12-16 04:00 (in 22d 4h)
 Snapshots:
-• local-repo-srv: core 0506d0bb
+• local-repo: core 0506d0bb
 ```
 
 On failure, the message lists up to three failed checks with their detail. The
@@ -604,10 +605,10 @@ useful without opening Grafana.
 The external VeraCrypt USB is the root of trust. It must contain:
 
 - Restic repository password(s) for all three repositories.
-- `rclone.conf` for `gdrive` and `chitogeshared`.
+- `rclone.conf` for `remote-primary` and `remote-secondary`.
 - The repository URIs and the Backrest export of the repository configuration.
 - A copy of this document and `disaster-recovery.md`.
-- Access details for GitHub (`RedRiotTank/homelab`) and the Cloudflare account.
+- Access details for GitHub (`example-org/homelab`) and the Cloudflare account.
 - Optionally, the Telegram bot token and the Komodo passkey.
 
 It must **not** contain a copy of the backup itself. Keep it offline and test it
@@ -651,7 +652,7 @@ not recoverable.
   `BackupRepoCheckNeverRan` are active.
 - `HOST_HOME_DIR` and `HOST_ETC_DIR` were added to `.env.example` and Compose.
 
-Validation: a manual backup of `RedServer_local_CoreConfigs` on 2026-11-23 at
+Validation: a manual backup of `primary-local-core` on 2026-11-23 at
 22:12 produced snapshot `f6692b30` with 8 paths, including the three staged
 trees. The snapshot contains the 12 stack `.env` files, the home config (240 KB)
 and 23 host config files. The earlier run (`fa6df796`) validated the same flow
@@ -692,10 +693,10 @@ docker run --rm --network monitoring \
   -e BACKREST_EXPORTER_PASSWORD=... \
   -v backrest_config:/config:ro \
   -v /srv/backups:/repos/external:ro \
-  -v /home/deployer/.config/rclone:/rclone:ro \
+  -v /home/user/.config/rclone:/rclone:ro \
   -v /var/tmp/backrest-verify:/verify/scratch \
   -v backrest_verify_data:/verify/state \
-  backrest-verify:local --run-now --repos local-repo-srv --skip-heavy --no-restore
+  backrest-verify:local --run-now --repos local-repo --skip-heavy --no-restore
 ```
 
 HeavyData restores are I/O-bound by the portable HDD. The Core snapshot is now
@@ -722,10 +723,10 @@ Validation performed:
   the still-pre-slim remote Core (`4466f527`, 17.86 GiB) and the new HeavyData
   (`0f81c337`, 9.39 GiB).
 - A **controlled forget/prune** then removed all pre-slim snapshots. Repository
-  sizes dropped to **516.5 MiB** (local), **7.867 GiB** (GDrive) and
-  **7.867 GiB** (miixzify). The remaining snapshots are `ccbe0a4f` (local
-  Core), `d2661153`/`3ca5dd9d` (GDrive Core/Heavy) and
-  `0d69c0ec`/`0f81c337` (miixzify Core/Heavy).
+  sizes dropped to **516.5 MiB** (local), **7.867 GiB** (remote-primary) and
+  **7.867 GiB** (remote-secondary). The remaining snapshots are `ccbe0a4f` (local
+  Core), `d2661153`/`3ca5dd9d` (remote-primary Core/Heavy) and
+  `0d69c0ec`/`0f81c337` (remote-secondary Core/Heavy).
 - A **post-prune full drill** at 21:59 passed **56 checks with 0 failures** in
   12m10s, restoring **10.8 GiB / 28,340 files**: slim local Core, slim remote
   Core and HeavyData (Nextcloud 2.90 GiB, Minecraft 5.78 GiB, AppFlowy 729 MiB).
@@ -734,8 +735,9 @@ Validation performed:
 
 ### 11.3 Phase 3 details (implemented)
 
-- `telegram-bot.py`: `/verify` command, `🧪 Verify` button, help text, Telegram
-  commands menu, `/backups` repository-check lines and `human_bytes` formatting.
+- `dr/bot/telegram-bot.py`: `/verify` command, `🧪 Verify` button, help text,
+  Telegram commands menu, `/backups` repository-check lines and `human_bytes`
+  formatting. The unified bot now also runs on edge-node.
 - `dashboards/backup-verification.json`: provisioned dashboard UID
   `backup-verification`; Prometheus datasource UID pinned.
 - `docker-compose.yml`: dashboard mount and `BACKREST_VERIFY_STATUS_URL`.

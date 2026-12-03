@@ -1,0 +1,11 @@
+# Copy to dr-controller.yml and add every control-plane candidate.
+# Only the active candidate responds; the inactive one shows as down.
+# Keep this file outside Git when it contains private addresses.
+- targets: [ '<control-plane-a>:8787' ]
+  labels:
+    instance: '<control-plane-a>'
+    node: '<control-plane-a>'
+- targets: [ '<control-plane-b>:8787' ]
+  labels:
+    instance: '<control-plane-b>'
+    node: '<control-plane-b>'

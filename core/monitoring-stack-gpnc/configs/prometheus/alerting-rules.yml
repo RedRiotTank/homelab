@@ -420,3 +420,49 @@ groups:
     expr: changes(backrest_verify_last_success_timestamp_seconds[10m]) > 0
     for: 1m
 
+- name: dr-controller
+  rules:
+  - alert: DRDrillOverdue
+    annotations:
+      summary: "Mandatory DR drill is overdue"
+      description: "The 2-month DR drill is overdue. Open the DR dashboard or the dedicated dr-bot; no drill starts automatically."
+    labels:
+      severity: warning
+    expr: |
+      dr_next_due_timestamp_seconds > 0
+      and
+      time() > dr_next_due_timestamp_seconds
+    for: 1h
+
+  - alert: DRControllerDown
+    annotations:
+      summary: "DR controller is down"
+      description: "Prometheus has not scraped the DR controller for more than 10 minutes. Reminders and the dr-bot may be unavailable."
+    labels:
+      severity: critical
+    expr: |
+      max(up{job="dr-controller"}) == 0
+      or
+      absent(up{job="dr-controller"})
+    for: 10m
+
+  - alert: DRDrillAwaitingApproval
+    annotations:
+      summary: "DR plan is waiting for approval"
+      description: "A DR plan has been waiting for explicit operator approval for more than 24 hours."
+    labels:
+      severity: info
+    expr: dr_state{state="awaiting_approval"} == 1
+    for: 24h
+
+  - alert: DRDrillAwaitingValidation
+    annotations:
+      summary: "DR drill is outside Phase 1"
+      description: "The DR controller reports a state that should not occur in Phase 1. Investigate before acting."
+    labels:
+      severity: warning
+    expr: |
+      dr_state{state=~"staging|cutting_over|awaiting_validation|rolling_back"}
+      == 1
+    for: 5m
+
