@@ -24,7 +24,11 @@ from .service import (
 )
 
 
-DRILL_ROUTE = re.compile(r"^/api/v1/drills/([^/]+)(?:/(approve|cancel|complete))?$")
+DRILL_ROUTE = re.compile(
+    r"^/api/v1/drills/([^/]+)(?:/(approve|cancel|complete|cutover|router|"
+    r"check|pass|fail|abort|recover|rollback))?$"
+)
+EXECUTOR_JOB_ROUTE = re.compile(r"^/api/v1/executor/jobs/([^/]+)(?:/(event|finish))?$")
 MAX_BODY_BYTES = 64 * 1024
 
 
@@ -142,7 +146,12 @@ def _make_handler(service: DrService, config: Config, logger: logging.Logger):
                     events = service.get_drill_events(match.group(1))
                     self._json(
                         HTTPStatus.OK,
-                        {"drill": drill, "events": events},
+                        {
+                            "drill": drill,
+                            "events": events,
+                            "checks": service.db.list_checks(drill["id"]),
+                            "jobs": service.db.list_jobs(drill["id"]),
+                        },
                     )
                     return
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -174,6 +183,42 @@ def _make_handler(service: DrService, config: Config, logger: logging.Logger):
                     )
                     self._json(HTTPStatus.OK, result)
                     return
+                if path == "/api/v1/executor/claim":
+                    job = service.claim_executor_job(
+                        str(body.get("executor_id", "")),
+                    )
+                    if job is None:
+                        self._json(HTTPStatus.OK, {"job": None})
+                    else:
+                        self._json(HTTPStatus.OK, {"job": job})
+                    return
+                if path == "/api/v1/executor/heartbeat":
+                    self._json(
+                        HTTPStatus.OK,
+                        service.executor_heartbeat(str(body.get("executor_id", ""))),
+                    )
+                    return
+                executor_match = EXECUTOR_JOB_ROUTE.match(path)
+                if executor_match:
+                    job_id, action = executor_match.group(1), executor_match.group(2)
+                    if action == "event":
+                        service.executor_job_event(
+                            job_id,
+                            executor_id=str(body.get("executor_id", "")),
+                            message=str(body.get("message", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"ok": True})
+                        return
+                    if action == "finish":
+                        drill = service.finish_job(
+                            job_id,
+                            executor_id=str(body.get("executor_id", "")),
+                            status=str(body.get("status", "")),
+                            result=body.get("result") or {},
+                            error=str(body.get("error", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
                 match = DRILL_ROUTE.match(path)
                 if match:
                     drill_id, action = match.group(1), match.group(2)
@@ -182,6 +227,73 @@ def _make_handler(service: DrService, config: Config, logger: logging.Logger):
                             drill_id,
                             user_id=body.get("user_id"),
                             confirm=str(body.get("confirm", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "cutover":
+                        drill = service.start_cutover(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            confirm=str(body.get("confirm", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "router":
+                        drill = service.router_confirm(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            direction=str(body.get("direction", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "check":
+                        check = service.record_check(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            service=str(body.get("service", "")),
+                            result=str(body.get("result", "")),
+                            note=str(body.get("note", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"check": check})
+                        return
+                    if action == "pass":
+                        drill = service.pass_validation(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            confirm=str(body.get("confirm", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "fail":
+                        drill = service.fail_validation(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            reason=str(body.get("reason", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "abort":
+                        drill = service.abort(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            reason=str(body.get("reason", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "rollback":
+                        drill = service.abort(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            reason=str(body.get("reason", "rollback requested")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "recover":
+                        drill = service.recover(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            confirm=str(body.get("confirm", "")),
+                            reason=str(body.get("reason", "")),
                         )
                         self._json(HTTPStatus.OK, {"drill": drill})
                         return

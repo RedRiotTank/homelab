@@ -99,13 +99,12 @@ class ServiceTests(unittest.TestCase):
             confirm="node-primary",
             now=dt(2026, 2, 1),
         )
-        self.assertEqual(approved["status"], "APPROVED")
-        # Approval is still only a recorded state in Phase 1.
-        self.assertEqual(
-            approved["metadata"],
-            '{"execution": "not-implemented", "phase": "1", '
-            '"source": "explicit-operator-request"}',
-        )
+        self.assertEqual(approved["status"], "STAGING")
+        self.assertIn("staging-queued", approved["metadata"])
+        jobs = self.db.list_jobs(drill["id"])
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["action"], "stage")
+        self.assertEqual(jobs[0]["status"], "queued")
 
     def test_complete_pass_resets_countdown(self):
         drill = self.service.create_plan(
@@ -114,6 +113,7 @@ class ServiceTests(unittest.TestCase):
         self.service.approve(
             drill["id"], user_id=OPERATOR, confirm="node-primary", now=dt(2026, 2, 1)
         )
+        self.db.update_drill(drill["id"], status="APPROVED")
         completed = self.service.complete(
             drill["id"],
             user_id=OPERATOR,
@@ -137,6 +137,7 @@ class ServiceTests(unittest.TestCase):
         self.service.approve(
             drill["id"], user_id=OPERATOR, confirm="node-primary", now=dt(2026, 2, 1)
         )
+        self.db.update_drill(drill["id"], status="APPROVED")
         failed = self.service.complete(
             drill["id"],
             user_id=OPERATOR,
@@ -162,6 +163,7 @@ class ServiceTests(unittest.TestCase):
         self.service.approve(
             drill["id"], user_id=OPERATOR, confirm="node-primary", now=dt(2026, 2, 1)
         )
+        self.db.update_drill(drill["id"], status="APPROVED")
         with self.assertRaises(ValidationError):
             self.service.complete(
                 drill["id"],

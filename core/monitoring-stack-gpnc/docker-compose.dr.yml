@@ -1,0 +1,3 @@
+services:
+  alertmanager:
+    profiles: ["dr-alerting"]

@@ -35,6 +35,35 @@ CREATE TABLE IF NOT EXISTS drills (
 CREATE INDEX IF NOT EXISTS idx_drills_status_created
     ON drills(status, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    drill_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    result TEXT NOT NULL DEFAULT '{}',
+    error TEXT NOT NULL DEFAULT '',
+    executor_id TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    heartbeat_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status_created
+    ON jobs(status, created_at);
+
+CREATE TABLE IF NOT EXISTS drill_checks (
+    drill_id TEXT NOT NULL,
+    service TEXT NOT NULL,
+    status TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    actor INTEGER,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (drill_id, service)
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     drill_id TEXT,
@@ -80,7 +109,27 @@ class Database:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Add Phase 3 columns to databases created by Phase 1/2."""
+        columns = {
+            "staged_at": "TEXT",
+            "cutover_at": "TEXT",
+            "validation_started_at": "TEXT",
+            "rollback_at": "TEXT",
+            "source_healthy_at": "TEXT",
+            "rto_seconds": "REAL",
+            "rpo_seconds": "REAL",
+        }
+        existing = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(drills)").fetchall()
+        }
+        for name, kind in columns.items():
+            if name not in existing:
+                self._conn.execute(f"ALTER TABLE drills ADD COLUMN {name} {kind}")
 
     def close(self) -> None:
         with self._lock:
@@ -166,7 +215,9 @@ class Database:
             row = self._conn.execute(
                 """
                 SELECT * FROM drills
-                WHERE status IN ('AWAITING_APPROVAL', 'APPROVED')
+                WHERE status NOT IN (
+                    'COMPLETED', 'FAILED', 'CANCELLED', 'RECOVERED'
+                )
                 ORDER BY created_at DESC LIMIT 1
                 """
             ).fetchone()
@@ -180,6 +231,14 @@ class Database:
             "completed_at",
             "result",
             "reason",
+            "metadata",
+            "staged_at",
+            "cutover_at",
+            "validation_started_at",
+            "rollback_at",
+            "source_healthy_at",
+            "rto_seconds",
+            "rpo_seconds",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -201,6 +260,176 @@ class Database:
                 "SELECT status, COUNT(*) AS n FROM drills GROUP BY status"
             ).fetchall()
         return {row["status"].lower(): int(row["n"]) for row in rows}
+
+    # ------------------------------------------------------------------
+    # Jobs (executor queue)
+    # ------------------------------------------------------------------
+    def enqueue_job(
+        self,
+        *,
+        job_id: str,
+        drill_id: str,
+        action: str,
+        payload: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO jobs(id, drill_id, action, status, payload, created_at)
+                VALUES(?, ?, ?, 'queued', ?, ?)
+                """,
+                (
+                    job_id,
+                    drill_id,
+                    action,
+                    json.dumps(payload, sort_keys=True),
+                    _now_iso(now),
+                ),
+            )
+            self._conn.commit()
+        return self.get_job(job_id)  # type: ignore[return-value]
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_jobs(self, drill_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs WHERE drill_id = ? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (drill_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def claim_job(
+        self,
+        *,
+        executor_id: str,
+        now: datetime,
+    ) -> dict[str, Any] | None:
+        """Atomically claim the oldest queued job."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE status = 'queued' "
+                "ORDER BY created_at LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            self._conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'running', executor_id = ?, started_at = ?,
+                    heartbeat_at = ?, attempts = attempts + 1
+                WHERE id = ? AND status = 'queued'
+                """,
+                (executor_id, _now_iso(now), _now_iso(now), row["id"]),
+            )
+            self._conn.commit()
+        return self.get_job(row["id"])
+
+    def heartbeat_job(
+        self, job_id: str, *, executor_id: str, now: datetime
+    ) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE jobs SET heartbeat_at = ? "
+                "WHERE id = ? AND executor_id = ? AND status = 'running'",
+                (_now_iso(now), job_id, executor_id),
+            )
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def finish_job(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        result: dict[str, Any] | None = None,
+        error: str = "",
+        now: datetime,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE jobs
+                SET status = ?, result = ?, error = ?, finished_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    json.dumps(result or {}, sort_keys=True),
+                    error[:4000],
+                    _now_iso(now),
+                    job_id,
+                ),
+            )
+            self._conn.commit()
+        return self.get_job(job_id)
+
+    def queued_job_count(self, drill_id: str | None = None) -> int:
+        with self._lock:
+            if drill_id:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued' "
+                    "AND drill_id = ?",
+                    (drill_id,),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued'"
+                ).fetchone()
+        return int(row["n"]) if row else 0
+
+    # ------------------------------------------------------------------
+    # Validation checks
+    # ------------------------------------------------------------------
+    def set_check(
+        self,
+        *,
+        drill_id: str,
+        service: str,
+        status: str,
+        note: str,
+        actor: int | None,
+        now: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO drill_checks(
+                    drill_id, service, status, note, actor, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?)
+                ON CONFLICT(drill_id, service) DO UPDATE SET
+                    status = excluded.status,
+                    note = excluded.note,
+                    actor = excluded.actor,
+                    updated_at = excluded.updated_at
+                """,
+                (drill_id, service, status, note[:1000], actor, _now_iso(now)),
+            )
+            self._conn.commit()
+        return {
+            "drill_id": drill_id,
+            "service": service,
+            "status": status,
+            "note": note[:1000],
+            "actor": actor,
+            "updated_at": _now_iso(now),
+        }
+
+    def list_checks(self, drill_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM drill_checks WHERE drill_id = ? "
+                "ORDER BY service",
+                (drill_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------
     # Events

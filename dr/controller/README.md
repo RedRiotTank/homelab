@@ -348,3 +348,52 @@ python3 dr/controller/drctl stage \
   `drill-core` para que el staging funcione sin depender de Docker Hub/quay.
 - El informe incluye `phase_durations`, estado y duración de cada paso,
   resultado de los smoke tests y el paso fallido si lo hubo.
+
+## Fase 3 — cutover, validación y rollback
+
+Estados nuevos: `STAGING`, `STAGED`, `CUTTING_OVER`, `AWAITING_ROUTER`,
+`VERIFYING_INGRESS`, `AWAITING_VALIDATION`, `ROLLING_BACK`,
+`AWAITING_ROUTER_BACK`, `VERIFYING_SOURCE`, `FAILED_SAFE`, `RECOVERING`,
+`RECOVERED`.
+
+Flujo Telegram:
+
+```text
+/dr_plan <node> [profile] [target]
+/dr_approve <id> <node>        # ejecuta stage --keep de verdad
+/dr_cutover <id> CUTOVER       # segunda confirmación
+/dr_router <id> TARGET|SOURCE  # confirmación manual del DNAT
+/dr_check <id> <servicio> pass|fail [nota]
+/dr_pass <id> PASS
+/dr_fail <id> motivo
+/dr_abort <id>
+/dr_recover <id> RECOVER motivo
+/dr_logs <id>
+```
+
+Endpoints internos del ejecutor:
+
+```text
+POST /api/v1/executor/claim
+POST /api/v1/executor/heartbeat
+POST /api/v1/executor/jobs/<id>/event
+POST /api/v1/executor/jobs/<id>/finish
+```
+
+`drctl` añade:
+
+```bash
+drctl cutover|rollback|start-source|verify-ingress|recover \
+  --node <node> --profile drill-core --target crimson-kvm \
+  --drill-id <id> --dry-run
+```
+
+Salvaguardas:
+
+- El rollback no destruye la VM ni arranca Jellyfin hasta `source_healthy`.
+- Si el origen no vuelve sano, se mantiene el target y se entra en
+  `FAILED_SAFE`.
+- El DNAT se confirma con comando tipado; timeout de 15 min → rollback.
+- AdGuard se actualiza con snapshot exacto y restauración atómica.
+- El target arranca con side effects bloqueados: sin schedules de Backrest,
+  sin Alertmanager ni DDNS hasta la secuencia de identidad.

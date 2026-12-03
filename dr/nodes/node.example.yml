@@ -315,6 +315,36 @@ spec:
         change_frequency: once
       fallback: public-hairpin
 
+  cutover:
+    source_freeze:
+      stop_timeout_seconds: 60
+      keep_containers: [proxy]
+      freeze_projects: [example]
+    target:
+      stop_containers: [alertmanager]
+      smoke:
+        - name: grafana
+          url: "http://127.0.0.1:3000/api/health"
+    identity:
+      source_stop_containers: [tailscale]
+      target_start:
+        - project: tailscale
+          service: client
+          profile: dr-side-effects
+      target_stop:
+        - container: tailscale
+      source_start:
+        - container: tailscale
+    router:
+      model: "example-router"
+      ports: [80, 443]
+      timeout_minutes: 15
+    validation:
+      services:
+        - name: example
+          display: Example
+          mandatory: true
+
   side_effects:
     disable_on_target_until_cutover:
       - backrest-schedules

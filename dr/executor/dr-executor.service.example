@@ -1,0 +1,24 @@
+[Unit]
+Description=DR Phase 3 local executor
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deployer
+Group=deployer
+WorkingDirectory=/home/deployer/homelab
+EnvironmentFile=-/opt/dr/executor.env
+Environment=DR_REPO_DIR=/home/deployer/homelab
+Environment=DR_CONTROLLER_URL=http://127.0.0.1:8788
+Environment=DR_API_TOKEN_FILE=/opt/dr/secrets/dr-api.token.age
+Environment=DR_AGE_IDENTITY_FILE=/opt/dr/secrets/age.key
+Environment=DR_EXECUTOR_LOG_DIR=/opt/dr/reports/executor
+Environment=DR_EXECUTOR_LOCK=/opt/dr/state/executor.lock
+ExecStart=/home/deployer/homelab/dr/controller/dr-executor
+Restart=always
+RestartSec=5
+NoNewPrivileges=no
+
+[Install]
+WantedBy=multi-user.target

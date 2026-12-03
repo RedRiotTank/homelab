@@ -726,6 +726,20 @@ def format_dr_status(data: dict) -> str:
         "snoozed": "😴",
         "awaiting_approval": "⏳",
         "approved": "✅",
+        "staging": "🧱",
+        "staged": "🟡",
+        "cutting_over": "✂️",
+        "awaiting_router": "🛣️",
+        "verifying_ingress": "🔎",
+        "awaiting_validation": "🧪",
+        "rolling_back": "↩️",
+        "awaiting_router_back": "🛣️",
+        "verifying_source": "🔎",
+        "completed": "🏁",
+        "failed": "❌",
+        "failed_safe": "🚨",
+        "recovering": "🚨",
+        "recovered": "✅",
     }.get(state, "⚪")
     lines = [
         f"{icon} <b>DR status</b>: {escape(state.replace('_', ' ').upper())}",
@@ -763,10 +777,10 @@ def format_dr_plan(payload: dict) -> str:
         f"Profile: <b>{escape(drill.get('profile'))}</b>\n"
         f"Target: <b>{escape(drill.get('target'))}</b>\n"
         f"Status: <b>{escape(drill.get('status'))}</b>\n\n"
-        f"To approve, type:\n"
+        f"Para aprobar y lanzar staging, escribe:\n"
         f"<code>/dr_approve {escape(drill.get('id'))} {escape(drill.get('node'))}</code>\n\n"
-        "<i>Approval only records state in Phase 1. It does not stage, cut over, "
-        "stop services or change DNS.</i>"
+        "<i>La aprobación ejecuta <code>drctl stage --keep</code>. El cutover "
+        "requiere una segunda confirmación tipada.</i>"
     )
 
 
@@ -809,12 +823,19 @@ def handle_dr_command(
                     f"/dr_status\n"
                     f"/dr_plan &lt;node&gt; [profile] [target]\n"
                     f"/dr_approve &lt;id&gt; &lt;node&gt;\n"
-                    f"/dr_complete &lt;id&gt; &lt;node&gt; pass|fail\n"
+                    f"/dr_cutover &lt;id&gt; CUTOVER\n"
+                    f"/dr_router &lt;id&gt; TARGET|SOURCE\n"
+                    f"/dr_check &lt;id&gt; &lt;service&gt; pass|fail [nota]\n"
+                    f"/dr_pass &lt;id&gt; PASS\n"
+                    f"/dr_fail &lt;id&gt; motivo\n"
+                    f"/dr_abort &lt;id&gt;\n"
+                    f"/dr_recover &lt;id&gt; RECOVER motivo\n"
+                    f"/dr_logs &lt;id&gt;\n"
                     f"/dr_cancel &lt;id&gt;\n"
                     f"/dr_snooze [days]\n"
                     f"/dr_history\n\n"
-                    "<i>No drill starts automatically. Approval requires typing "
-                    "the node name; it does not execute recovery in Phase 1.</i>",
+                    "<i>Ningún drill empieza solo. Stage/cutover/recover exigen "
+                    "confirmación tipada.</i>",
                 )
             else:
                 send(chat_id, format_dr_status(dr_api("GET", "/api/v1/status")))
@@ -847,9 +868,131 @@ def handle_dr_command(
             drill = payload.get("drill") or payload
             send(
                 chat_id,
-                f"✅ Approval recorded for <code>{escape(drill.get('id'))}</code>.\n"
-                "Phase 1 does not execute recovery actions.",
+                f"⏳ Staging encolado para <code>{escape(drill.get('id'))}</code>.\n"
+                "Te avisaré cuando el target esté listo para el cutover.",
             )
+            return True
+        if command == "/dr_cutover":
+            if len(args) < 2:
+                send(chat_id, "Usage: /dr_cutover <id> CUTOVER", with_keyboard=False)
+                return True
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/cutover",
+                {"user_id": user_id, "confirm": args[1]},
+            )
+            drill = payload.get("drill") or payload
+            send(
+                chat_id,
+                f"✂️ Cutover iniciado para <code>{escape(drill.get('id'))}</code>.",
+            )
+            return True
+        if command == "/dr_router":
+            if len(args) < 2:
+                send(chat_id, "Usage: /dr_router <id> TARGET|SOURCE", with_keyboard=False)
+                return True
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/router",
+                {"user_id": user_id, "direction": args[1]},
+            )
+            drill = payload.get("drill") or payload
+            send(
+                chat_id,
+                f"🛣️ Confirmación DNAT registrada: <b>{escape(args[1].upper())}</b>.",
+            )
+            return True
+        if command == "/dr_check":
+            if len(args) < 3:
+                send(
+                    chat_id,
+                    "Usage: /dr_check <id> <service> pass|fail [nota]",
+                    with_keyboard=False,
+                )
+                return True
+            note = " ".join(args[3:]) if len(args) > 3 else ""
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/check",
+                {
+                    "user_id": user_id,
+                    "service": args[1],
+                    "result": args[2],
+                    "note": note,
+                },
+            )
+            check = payload.get("check") or payload
+            send(
+                chat_id,
+                f"🧪 <b>{escape(check.get('service'))}</b>: "
+                f"<b>{escape(check.get('status'))}</b>",
+            )
+            return True
+        if command == "/dr_pass":
+            if len(args) < 2:
+                send(chat_id, "Usage: /dr_pass <id> PASS", with_keyboard=False)
+                return True
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/pass",
+                {"user_id": user_id, "confirm": args[1]},
+            )
+            drill = payload.get("drill") or payload
+            send(chat_id, "✅ Pass registrado. Iniciando rollback fail-safe.")
+            return True
+        if command == "/dr_fail":
+            if len(args) < 1:
+                send(chat_id, "Usage: /dr_fail <id> motivo", with_keyboard=False)
+                return True
+            reason = " ".join(args[1:]) or "validation failed"
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/fail",
+                {"user_id": user_id, "reason": reason},
+            )
+            send(chat_id, "❌ Fail registrado. Iniciando rollback.")
+            return True
+        if command == "/dr_abort":
+            if not args:
+                send(chat_id, "Usage: /dr_abort <id>", with_keyboard=False)
+                return True
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/abort",
+                {"user_id": user_id, "reason": "operator abort"},
+            )
+            send(chat_id, "🛑 Abort registrado. Iniciando rollback.")
+            return True
+        if command == "/dr_recover":
+            if len(args) < 2:
+                send(
+                    chat_id,
+                    "Usage: /dr_recover <id> RECOVER <motivo>",
+                    with_keyboard=False,
+                )
+                return True
+            reason = " ".join(args[2:]) or "declared disaster"
+            payload = dr_api(
+                "POST",
+                f"/api/v1/drills/{args[0]}/recover",
+                {"user_id": user_id, "confirm": args[1], "reason": reason},
+            )
+            send(chat_id, "🚨 Modo RECOVER activado. El target queda como producción.")
+            return True
+        if command == "/dr_logs":
+            if not args:
+                send(chat_id, "Usage: /dr_logs <id>", with_keyboard=False)
+                return True
+            payload = dr_api("GET", f"/api/v1/drills/{args[0]}")
+            events = payload.get("events") or []
+            lines = [f"📜 <b>Eventos</b> <code>{escape(args[0])}</code>"]
+            for event in events[:12]:
+                lines.append(
+                    f"• {escape(event.get('created_at'))} · "
+                    f"<b>{escape(event.get('kind'))}</b>: "
+                    f"{escape(event.get('message'))}"
+                )
+            send(chat_id, "\n".join(lines) if len(lines) > 1 else "Sin eventos.")
             return True
         if command == "/dr_complete":
             if len(args) < 3:
@@ -944,12 +1087,19 @@ def handle_command(chat_id: int, text: str, user_id: int | None = None) -> None:
             "🧪 <b>DR</b>\n"
             "/dr_status — countdown and current state\n"
             "/dr_plan &lt;node&gt; [profile] [target] — create a plan (no execution)\n"
-            "/dr_approve &lt;id&gt; &lt;node&gt; — record approval\n"
-            "/dr_complete &lt;id&gt; &lt;node&gt; pass|fail — manual result\n"
-            "/dr_cancel &lt;id&gt; — cancel a pending plan\n"
+            "/dr_approve &lt;id&gt; &lt;node&gt; — aprobar y lanzar staging\n"
+            "/dr_cutover &lt;id&gt; CUTOVER — segunda confirmación y corte\n"
+            "/dr_router &lt;id&gt; TARGET|SOURCE — confirmar DNAT\n"
+            "/dr_check &lt;id&gt; &lt;svc&gt; pass|fail — checklist\n"
+            "/dr_pass &lt;id&gt; PASS — validación completa\n"
+            "/dr_fail &lt;id&gt; motivo — fallo y rollback\n"
+            "/dr_abort &lt;id&gt; — abortar y rollback\n"
+            "/dr_recover &lt;id&gt; RECOVER motivo — catástrofe real\n"
+            "/dr_logs &lt;id&gt; — eventos del drill\n"
+            "/dr_cancel &lt;id&gt; — cancelar plan pendiente\n"
             "/dr_snooze [days] — snooze reminders\n"
             "/dr_history — recent DR plans\n\n"
-            "<i>Phase 1 is non-destructive. No drill starts automatically.</i>",
+            "<i>Ningún drill empieza solo. Stage/cutover/recover exigen confirmación tipada.</i>",
         )
     elif handle_dr_command(chat_id, command, args, user_id):
         return
@@ -1016,6 +1166,52 @@ def handle_callback(callback: dict) -> None:
         handle_dr_command(chat_id, "/dr_status", [], user_id)
     elif isinstance(data, str) and data.startswith("dr_plan:"):
         handle_dr_command(chat_id, "/dr_plan", [data.split(":", 1)[1]], user_id)
+    elif isinstance(data, str) and data.startswith("dr:"):
+        if DR_ALLOWED_USER_IDS and user_id not in DR_ALLOWED_USER_IDS:
+            send(chat_id, "❌ Usuario no autorizado para acciones DR.", with_keyboard=False)
+            return
+        parts = data.split(":")
+        kind = parts[1] if len(parts) > 1 else ""
+        drill_id = parts[2] if len(parts) > 2 else ""
+        if kind == "cutover":
+            send(
+                chat_id,
+                f"Para ejecutar el corte escribe:\n"
+                f"<code>/dr_cutover {escape(drill_id)} CUTOVER</code>",
+                with_keyboard=False,
+            )
+        elif kind == "router":
+            direction = parts[3] if len(parts) > 3 else "TARGET"
+            send(
+                chat_id,
+                f"Cuando hayas cambiado el DNAT escribe:\n"
+                f"<code>/dr_router {escape(drill_id)} {escape(direction)}</code>",
+                with_keyboard=False,
+            )
+        elif kind == "pass":
+            handle_dr_command(chat_id, "/dr_pass", [drill_id, "PASS"], user_id)
+        elif kind == "fail":
+            send(
+                chat_id,
+                f"Para registrar el fallo escribe:\n"
+                f"<code>/dr_fail {escape(drill_id)} motivo</code>",
+                with_keyboard=False,
+            )
+        elif kind == "abort":
+            handle_dr_command(chat_id, "/dr_abort", [drill_id], user_id)
+        elif kind == "recover":
+            send(
+                chat_id,
+                f"Modo catástrofe. Confirma con:\n"
+                f"<code>/dr_recover {escape(drill_id)} RECOVER motivo</code>",
+                with_keyboard=False,
+            )
+        elif kind == "check" and len(parts) >= 5:
+            service = parts[3]
+            result = parts[4]
+            handle_dr_command(
+                chat_id, "/dr_check", [drill_id, service, result], user_id
+            )
 
 
 def setup_commands() -> None:
@@ -1028,7 +1224,15 @@ def setup_commands() -> None:
         {"command": "status", "description": "Alertmanager status and uptime"},
         {"command": "dr_status", "description": "DR countdown and state"},
         {"command": "dr_plan", "description": "Create a DR plan (no execution)"},
-        {"command": "dr_approve", "description": "Approve a DR plan with typed node"},
+        {"command": "dr_approve", "description": "Approve and start staging"},
+        {"command": "dr_cutover", "description": "Second confirmation, start cutover"},
+        {"command": "dr_router", "description": "Confirm router DNAT direction"},
+        {"command": "dr_check", "description": "Mark a service pass/fail"},
+        {"command": "dr_pass", "description": "Pass validation"},
+        {"command": "dr_fail", "description": "Fail validation and roll back"},
+        {"command": "dr_abort", "description": "Abort and roll back"},
+        {"command": "dr_recover", "description": "Declare catastrophe recovery"},
+        {"command": "dr_logs", "description": "Show drill events"},
         {"command": "dr_complete", "description": "Record a manual DR result"},
         {"command": "dr_cancel", "description": "Cancel a DR plan"},
         {"command": "dr_snooze", "description": "Snooze DR reminders"},

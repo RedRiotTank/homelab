@@ -86,7 +86,12 @@ class TelegramNotifier:
         self.logger = logger or logging.getLogger(__name__)
         self.enabled = bool(token and chat_ids)
 
-    def send(self, text: str, kind: str = "reminder") -> bool:
+    def send(
+        self,
+        text: str,
+        kind: str = "reminder",
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
         if not self.enabled:
             self.logger.warning(
                 "notification (%s) not sent: Telegram token or chat ids missing",
@@ -96,7 +101,7 @@ class TelegramNotifier:
         delivered = False
         for chat_id in sorted(self.chat_ids):
             try:
-                self.api.send_message(chat_id, text)
+                self.api.send_message(chat_id, text, reply_markup=reply_markup)
                 delivered = True
             except Exception:
                 self.logger.exception("failed to send %s to chat %s", kind, chat_id)

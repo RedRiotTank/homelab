@@ -48,6 +48,7 @@ def main() -> int:
         api_url=config.telegram_api_url,
         logger=logger,
     )
+    service.set_notifier(notifier)
     scheduler = Scheduler(
         service,
         notifier,

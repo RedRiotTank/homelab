@@ -1,0 +1,3 @@
+services:
+  komodo-periphery:
+    profiles: ["dr-side-effects"]

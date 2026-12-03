@@ -63,6 +63,12 @@ class Scheduler:
         Returns the list of reminder keys sent. It is intentionally impossible
         for this method to create a drill.
         """
+        try:
+            lifecycle_events = self.service.tick_lifecycle(now)
+            if lifecycle_events:
+                self.logger.info("lifecycle events: %s", lifecycle_events)
+        except Exception:
+            self.logger.exception("lifecycle tick failed")
         status = self.service.status(now)
         if status.get("active_drill"):
             self.logger.debug("scheduler: active drill, reminders suppressed")

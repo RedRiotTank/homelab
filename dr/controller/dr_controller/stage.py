@@ -545,6 +545,31 @@ class StageManager:
             description="Load images exported by drctl images export",
         )
 
+        # Backrest schedules are writes: never run them in the isolated target.
+        self._add(
+            "restore",
+            "sanitize-backrest-schedules",
+            "target",
+            [
+                "sudo",
+                "-n",
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                "backrest_config:/config",
+                "python:3.12-alpine",
+                "python",
+                "-c",
+                "import json; p='/config/config.json'; "
+                "d=json.load(open(p)); d['schedules']=[]; "
+                "json.dump(d, open('/config/config.json','w')); "
+                "print('schedules disabled')",
+            ],
+            mutating=True,
+            description="Disable Backrest schedules in the isolated target",
+        )
+
         # SQLite dumps are copied to their runtime paths and integrity-checked.
         sqlite_targets = self.restore.get("sqlite_targets") or {}
         if sqlite_targets:
@@ -581,7 +606,12 @@ class StageManager:
             source_path = str(service.get("source", ""))
             if not source_path or source_path.startswith("/"):
                 continue
-            compose_files = service.get("compose_files") or ["docker-compose.yml"]
+            compose_files = list(
+                service.get("compose_files") or ["docker-compose.yml"]
+            )
+            dr_override = Path(self.repo_dir) / source_path / "docker-compose.dr.yml"
+            if dr_override.exists() and "docker-compose.dr.yml" not in compose_files:
+                compose_files.append("docker-compose.dr.yml")
             compose_args = [
                 "docker",
                 "compose",

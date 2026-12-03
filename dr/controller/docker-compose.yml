@@ -11,6 +11,8 @@ services:
       # Bind to the control-plane candidate's Tailscale address (or 0.0.0.0
       # if you intentionally want it on the LAN). Do not publish it publicly.
       - "${DR_BIND_IP:-127.0.0.1}:${DR_PUBLISH_PORT:-8787}:8787"
+      # Loopback-only endpoint for the host dr-executor (survives Tailscale stop).
+      - "${DR_LOCAL_BIND_IP:-127.0.0.1}:${DR_LOCAL_PUBLISH_PORT:-8788}:8787"
     volumes:
       - dr_state:/var/lib/dr
       - ${DR_SECRETS_DIR:-/opt/dr/secrets}:/opt/dr/secrets:ro

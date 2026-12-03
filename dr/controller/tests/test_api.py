@@ -108,13 +108,85 @@ class ApiTests(unittest.TestCase):
             {"user_id": OPERATOR, "confirm": "node-primary"},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(payload["drill"]["status"], "APPROVED")
-
-        # Phase 1 must never advance beyond the recorded approval.
-        self.assertNotIn(
-            payload["drill"]["status"],
-            ("STAGING", "CUTTING_OVER", "AWAITING_VALIDATION"),
+        self.assertEqual(payload["drill"]["status"], "STAGING")
+        self.assertIn(
+            "staging-queued", payload["drill"]["metadata"]
         )
+
+    def test_phase3_executor_flow(self):
+        _, payload = self.request(
+            "POST",
+            "/api/v1/drills",
+            {"node": "node-primary", "requested_by": OPERATOR},
+        )
+        drill = payload["drill"]
+        drill_id = drill["id"]
+        self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/approve",
+            {"user_id": OPERATOR, "confirm": "node-primary"},
+        )
+        executor = "api-exec"
+
+        def finish(action, result=None, status="ok"):
+            _, claim = self.request(
+                "POST", "/api/v1/executor/claim", {"executor_id": executor}
+            )
+            job = claim["job"]
+            self.assertEqual(job["action"], action)
+            _, finished = self.request(
+                "POST",
+                f"/api/v1/executor/jobs/{job['id']}/finish",
+                {
+                    "executor_id": executor,
+                    "status": status,
+                    "result": result or {},
+                },
+            )
+            return finished["drill"]
+
+        staged = finish("stage")
+        self.assertEqual(staged["status"], "STAGED")
+        cut = self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/cutover",
+            {"user_id": OPERATOR, "confirm": "CUTOVER"},
+        )
+        self.assertEqual(cut[1]["drill"]["status"], "CUTTING_OVER")
+        waiting = finish("cutover")
+        self.assertEqual(waiting["status"], "AWAITING_ROUTER")
+        self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/router",
+            {"user_id": OPERATOR, "direction": "TARGET"},
+        )
+        services = [{"name": "appflowy", "display": "AppFlowy", "mandatory": True}]
+        validation = finish("verify_ingress", {"services": services})
+        self.assertEqual(validation["status"], "AWAITING_VALIDATION")
+        self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/check",
+            {
+                "user_id": OPERATOR,
+                "service": "appflowy",
+                "result": "pass",
+            },
+        )
+        rolling = self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/pass",
+            {"user_id": OPERATOR, "confirm": "PASS"},
+        )
+        self.assertEqual(rolling[1]["drill"]["status"], "ROLLING_BACK")
+        back = finish("rollback")
+        self.assertEqual(back["status"], "AWAITING_ROUTER_BACK")
+        self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/router",
+            {"user_id": OPERATOR, "direction": "SOURCE"},
+        )
+        done = finish("start_source", {"source_healthy": True})
+        self.assertEqual(done["status"], "COMPLETED")
 
     def test_unauthorized_approval_is_rejected(self):
         _, payload = self.request(
@@ -145,6 +217,7 @@ class ApiTests(unittest.TestCase):
             f"/api/v1/drills/{drill['id']}/approve",
             {"user_id": OPERATOR, "confirm": "node-primary"},
         )
+        self.db.update_drill(drill["id"], status="APPROVED")
         status, payload = self.request(
             "POST",
             f"/api/v1/drills/{drill['id']}/complete",

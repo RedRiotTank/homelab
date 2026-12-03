@@ -6,8 +6,10 @@ import argparse
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 
+from .cutover import CutoverManager
 from .images import export_images, load_images
 from .stage import StageManager
 
@@ -59,6 +61,29 @@ def _cmd_stage(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cutover(args: argparse.Namespace) -> int:
+    profile_path = args.profile_file or str(
+        Path("/opt/dr/nodes") / f"{args.node}.yml"
+    )
+    drill_id = args.drill_id or (
+        "manual-" + args.kind + "-" + str(int(time.time()))
+    )
+    manager = CutoverManager(
+        kind=args.kind,
+        node=args.node,
+        profile=args.profile,
+        target=args.target,
+        drill_id=drill_id,
+        profile_path=profile_path,
+        report_dir=args.report_dir,
+        dry_run=args.dry_run,
+        mode=args.mode,
+    )
+    result = manager.run()
+    _json(result.__dict__)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="drctl")
     parser.add_argument("--debug", action="store_true")
@@ -88,6 +113,20 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--cleanup", action="store_true")
     stage.add_argument("--dry-run", action="store_true")
     stage.set_defaults(func=_cmd_stage)
+
+    for kind in ("cutover", "rollback", "start-source", "verify-ingress", "recover"):
+        command = sub.add_parser(kind, help=f"Phase 3 {kind} plan/execution")
+        command.add_argument("--node", required=True)
+        command.add_argument("--profile", default="drill-core")
+        command.add_argument("--target", default="crimson-kvm")
+        command.add_argument("--drill-id", default="")
+        command.add_argument("--profile-file", default="")
+        command.add_argument("--report-dir", default="/opt/dr/reports")
+        command.add_argument("--mode", default="drill", choices=["drill", "recover"])
+        command.add_argument("--dry-run", action="store_true")
+        command.set_defaults(
+            func=_cmd_cutover, kind=kind.replace("-", "_")
+        )
     return parser
 
 

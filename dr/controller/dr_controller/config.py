@@ -149,6 +149,9 @@ class Config:
     reminder_days_before: tuple[int, ...] = DEFAULT_REMINDER_DAYS
     overdue_reminder_every_days: int = 3
     validation_window_hours: int = 72
+    stage_max_age_hours: int = 24
+    router_confirm_timeout_minutes: int = 15
+    executor_stale_seconds: int = 120
     allowed_user_ids: frozenset[int] = frozenset()
     telegram_bot_token: str = ""
     telegram_chat_ids: frozenset[int] = frozenset()
@@ -170,6 +173,10 @@ class Config:
             raise ValueError("interval_months must be >= 1")
         if self.overdue_reminder_every_days < 1:
             raise ValueError("overdue_reminder_every_days must be >= 1")
+        if self.stage_max_age_hours < 1:
+            raise ValueError("stage_max_age_hours must be >= 1")
+        if self.router_confirm_timeout_minutes < 1:
+            raise ValueError("router_confirm_timeout_minutes must be >= 1")
         if not self.reminder_days_before:
             raise ValueError("reminder_days_before cannot be empty")
         try:
@@ -216,6 +223,15 @@ class Config:
             validation_window_hours=_env_int(
                 "DR_VALIDATION_HOURS", 72, minimum=1
             ),
+            stage_max_age_hours=_env_int(
+                "DR_STAGE_MAX_AGE_HOURS", 24, minimum=1
+            ),
+            router_confirm_timeout_minutes=_env_int(
+                "DR_ROUTER_TIMEOUT_MINUTES", 15, minimum=1
+            ),
+            executor_stale_seconds=_env_int(
+                "DR_EXECUTOR_STALE_SECONDS", 120, minimum=10
+            ),
             allowed_user_ids=_env_int_set("DR_ALLOWED_USER_IDS"),
             telegram_bot_token=_load_secret(
                 "DR_TELEGRAM_BOT_TOKEN",
@@ -255,6 +271,8 @@ class Config:
             "reminder_days_before": list(self.reminder_days_before),
             "overdue_reminder_every_days": self.overdue_reminder_every_days,
             "validation_window_hours": self.validation_window_hours,
+            "stage_max_age_hours": self.stage_max_age_hours,
+            "router_confirm_timeout_minutes": self.router_confirm_timeout_minutes,
             "nodes": list(self.nodes),
             "profiles": list(self.profiles),
             "default_node": self.default_node,

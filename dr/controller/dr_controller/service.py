@@ -9,6 +9,7 @@ actions are deliberately absent until later phases.
 from __future__ import annotations
 
 import calendar
+import json
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -71,6 +72,78 @@ class DrService:
     def __init__(self, db: Database, config: Config):
         self.db = db
         self.config = config
+        self.notifier: Any = None
+
+    def set_notifier(self, notifier: Any) -> None:
+        self.notifier = notifier
+
+    def _notify(self, text: str, reply_markup: dict[str, Any] | None = None) -> None:
+        if self.notifier is None:
+            return
+        try:
+            self.notifier.send(text, kind="drill", reply_markup=reply_markup)
+        except Exception:
+            # Notification failures must never break a state transition.
+            import logging
+
+            logging.getLogger("dr-controller").exception("notify failed")
+
+    @staticmethod
+    def _metadata(drill: dict[str, Any]) -> dict[str, Any]:
+        try:
+            value = json.loads(drill.get("metadata") or "{}")
+            return value if isinstance(value, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def _update_metadata(self, drill_id: str, **values: Any) -> dict[str, Any]:
+        drill = self._get_drill(drill_id)
+        metadata = self._metadata(drill)
+        metadata.update(values)
+        updated = self.db.update_drill(
+            drill_id, metadata=json.dumps(metadata, sort_keys=True)
+        )
+        return updated  # type: ignore[return-value]
+
+    def _queue_job(
+        self,
+        drill_id: str,
+        action: str,
+        payload: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, Any]:
+        job_id = (
+            "job-"
+            + now.strftime("%Y%m%d-%H%M%S")
+            + "-"
+            + uuid.uuid4().hex[:6]
+        )
+        return self.db.enqueue_job(
+            job_id=job_id,
+            drill_id=drill_id,
+            action=action,
+            payload=payload,
+            now=now,
+        )
+
+    def _transition(
+        self,
+        drill_id: str,
+        status: str,
+        now: datetime,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        updated = self.db.update_drill(drill_id, status=status, **fields)
+        if updated is None:
+            raise NotFoundError(f"drill {drill_id!r} not found")
+        self.db.log_event(
+            drill_id=drill_id,
+            kind=f"state_{status.lower()}",
+            message=f"State changed to {status}",
+            now=now,
+            data={"status": status},
+        )
+        return updated
 
     # ------------------------------------------------------------------
     # Bootstrap and status
@@ -148,7 +221,7 @@ class DrService:
             "up": True,
             "service": "dr-controller",
             "version": "0.1.0",
-            "phase": "1",
+            "phase": "3",
             "now": now.isoformat(),
             "now_timestamp_seconds": now_epoch,
             "timezone": self.config.timezone,
@@ -175,11 +248,21 @@ class DrService:
             "interval_months": self.config.interval_months,
             "reminder_days_before": list(self.config.reminder_days_before),
             "overdue_reminder_every_days": self.config.overdue_reminder_every_days,
+            "executor_online": self.executor_online(now),
+            "executor_last_seen": self.db.get_setting("executor_last_seen"),
+            "executor_id": self.db.get_setting("executor_id"),
             "bot_enabled": bool(
                 self.config.telegram_bot_token and self.config.telegram_chat_ids
             ),
             "config": self.config.to_public_dict(),
         }
+
+    def executor_online(self, now: datetime | None = None) -> bool:
+        now = now or datetime.now(self.config.tz)
+        last = _parse_iso(self.db.get_setting("executor_last_seen"), self.config.tz)
+        if last is None:
+            return False
+        return (now - last).total_seconds() <= self.config.executor_stale_seconds
 
     # ------------------------------------------------------------------
     # Operator actions
@@ -249,7 +332,7 @@ class DrService:
             requested_by=requested_by,
             now=now,
             metadata={
-                "phase": "1",
+                "phase": "3",
                 "execution": "not-implemented",
                 "source": "explicit-operator-request",
             },
@@ -274,7 +357,7 @@ class DrService:
         confirm: str,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """Record an explicit approval. It does not execute the drill."""
+        """Typed approval that queues the real isolated staging job."""
         now = now or datetime.now(self.config.tz)
         operator = self._authorize(user_id)
         drill = self._get_drill(drill_id)
@@ -283,23 +366,645 @@ class DrService:
                 f"drill {drill_id} is {drill['status']}, not awaiting approval"
             )
         self._assert_confirm(drill, confirm)
+        metadata = self._metadata(drill)
         updated = self.db.update_drill(
             drill_id,
-            status="APPROVED",
+            status="STAGING",
             approved_at=now.isoformat(),
             approved_by=operator,
+            metadata=json.dumps(
+                {
+                    **metadata,
+                    "phase": "3",
+                    "execution": "staging-queued",
+                    "source": "explicit-operator-request",
+                },
+                sort_keys=True,
+            ),
+        )
+        self._queue_job(
+            drill_id,
+            "stage",
+            {
+                "node": drill["node"],
+                "profile": drill["profile"],
+                "target": drill["target"],
+                "repo": metadata.get("repo") or "",
+                "keep": True,
+            },
+            now,
         )
         self.db.log_event(
             drill_id=drill_id,
-            kind="approved",
-            message=(
-                "Approval recorded. Phase 1 does not stage or cut over; "
-                "destructive execution remains disabled."
-            ),
+            kind="staging_requested",
+            message="Typed approval received; isolated staging job queued.",
             now=now,
             actor=operator,
         )
+        self._notify(
+            f"⏳ <b>Staging iniciado</b>\n"
+            f"Drill: <code>{drill_id}</code>\n"
+            f"Nodo: <b>{drill['node']}</b> · Target: <b>{drill['target']}</b>\n"
+            "La VM se restaurará con <code>drctl stage --keep</code>."
+        )
         return updated  # type: ignore[return-value]
+
+    # ------------------------------------------------------------------
+    # Phase 3: cutover, validation, rollback, recover
+    # ------------------------------------------------------------------
+    def _job_payload(self, drill: dict[str, Any]) -> dict[str, Any]:
+        metadata = self._metadata(drill)
+        return {
+            "node": drill["node"],
+            "profile": drill["profile"],
+            "target": drill["target"],
+            "repo": metadata.get("repo") or "",
+            "drill_id": drill["id"],
+            "mode": metadata.get("mode") or "drill",
+        }
+
+    def start_cutover(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        confirm: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        drill = self._get_drill(drill_id)
+        if drill["status"] != "STAGED":
+            raise ConflictError(f"drill {drill_id} is {drill['status']}, not STAGED")
+        if str(confirm or "").strip().upper() != "CUTOVER":
+            raise ValidationError("confirmation must be the literal CUTOVER")
+        staged_at = _parse_iso(str(drill.get("staged_at") or ""), self.config.tz)
+        if staged_at is None:
+            raise ConflictError("staged_at is missing; stage the drill again")
+        age_hours = (now - staged_at).total_seconds() / 3600
+        if age_hours > self.config.stage_max_age_hours:
+            raise ConflictError(
+                f"staging is {age_hours:.1f}h old; maximum is "
+                f"{self.config.stage_max_age_hours}h"
+            )
+        if self.db.queued_job_count():
+            raise ConflictError("another job is already queued")
+        updated = self._transition(
+            drill_id,
+            "CUTTING_OVER",
+            now,
+            cutover_at=now.isoformat(),
+        )
+        self._queue_job(drill_id, "cutover", self._job_payload(drill), now)
+        self.db.log_event(
+            drill_id=drill_id,
+            kind="cutover_requested",
+            message="Second typed confirmation received; cutover job queued.",
+            now=now,
+            actor=operator,
+        )
+        self._notify(
+            f"✂️ <b>Cutover iniciado</b>\nDrill: <code>{drill_id}</code>\n"
+            "Congelando origen, activando target y preparando DNS/router."
+        )
+        return updated
+
+    def router_confirm(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        direction: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        drill = self._get_drill(drill_id)
+        direction = str(direction or "").strip().upper()
+        if direction == "TARGET":
+            if drill["status"] != "AWAITING_ROUTER":
+                raise ConflictError("drill is not waiting for target DNAT")
+            updated = self._transition(drill_id, "VERIFYING_INGRESS", now)
+            payload = self._job_payload(drill)
+            payload["direction"] = "TARGET"
+            self._queue_job(drill_id, "verify_ingress", payload, now)
+        elif direction == "SOURCE":
+            if drill["status"] != "AWAITING_ROUTER_BACK":
+                raise ConflictError("drill is not waiting for source DNAT")
+            updated = self._transition(drill_id, "VERIFYING_SOURCE", now)
+            payload = self._job_payload(drill)
+            payload["direction"] = "SOURCE"
+            self._queue_job(drill_id, "start_source", payload, now)
+        else:
+            raise ValidationError("direction must be TARGET or SOURCE")
+        self.db.log_event(
+            drill_id=drill_id,
+            kind=f"router_confirmed_{direction.lower()}",
+            message=f"Operator confirmed DNAT direction {direction}.",
+            now=now,
+            actor=operator,
+        )
+        return updated
+
+    def record_check(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        service: str,
+        result: str,
+        note: str = "",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        drill = self._get_drill(drill_id)
+        if drill["status"] != "AWAITING_VALIDATION":
+            raise ConflictError("drill is not awaiting validation")
+        service = str(service or "").strip()
+        result = str(result or "").strip().lower()
+        if not service:
+            raise ValidationError("service is required")
+        if result not in ("pass", "fail"):
+            raise ValidationError("result must be pass or fail")
+        known = {
+            str(item.get("name"))
+            for item in self._metadata(drill).get("validation_services") or []
+            if isinstance(item, dict)
+        }
+        if known and service not in known:
+            raise ValidationError(f"unknown service {service!r}")
+        check = self.db.set_check(
+            drill_id=drill_id,
+            service=service,
+            status=result,
+            note=note,
+            actor=operator,
+            now=now,
+        )
+        self.db.log_event(
+            drill_id=drill_id,
+            kind=f"check_{result}",
+            message=f"{service}: {result} {note}".strip(),
+            now=now,
+            actor=operator,
+        )
+        return check
+
+    def _start_rollback(
+        self,
+        drill: dict[str, Any],
+        *,
+        result: str,
+        reason: str,
+        now: datetime,
+        actor: int | None = None,
+    ) -> dict[str, Any]:
+        drill_id = drill["id"]
+        metadata = self._metadata(drill)
+        if drill["status"] not in (
+            "CUTTING_OVER",
+            "AWAITING_ROUTER",
+            "VERIFYING_INGRESS",
+            "AWAITING_VALIDATION",
+        ):
+            raise ConflictError(
+                f"drill {drill_id} is {drill['status']} and cannot roll back"
+            )
+        updated = self._transition(
+            drill_id,
+            "ROLLING_BACK",
+            now,
+            rollback_at=now.isoformat(),
+            result=result,
+            reason=reason[:500],
+            metadata=json.dumps({**metadata, "mode": "drill"}, sort_keys=True),
+        )
+        self._queue_job(drill_id, "rollback", self._job_payload(drill), now)
+        self.db.log_event(
+            drill_id=drill_id,
+            kind="rollback_requested",
+            message=f"Rollback requested ({result}): {reason or 'no reason'}",
+            now=now,
+            actor=actor,
+        )
+        self._notify(
+            f"🛑 <b>Rollback iniciado</b>\nDrill: <code>{drill_id}</code>\n"
+            f"Resultado: <b>{result}</b>\n"
+            "Se revertirá DNS/router y se comprobará RedServer antes de destruir la VM."
+        )
+        return updated
+
+    def pass_validation(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        confirm: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        if str(confirm or "").strip().upper() != "PASS":
+            raise ValidationError("confirmation must be the literal PASS")
+        drill = self._get_drill(drill_id)
+        if drill["status"] != "AWAITING_VALIDATION":
+            raise ConflictError("drill is not awaiting validation")
+        services = [
+            item
+            for item in self._metadata(drill).get("validation_services") or []
+            if isinstance(item, dict)
+        ]
+        checks = {item["service"]: item["status"] for item in self.db.list_checks(drill_id)}
+        missing = [
+            item["name"]
+            for item in services
+            if item.get("mandatory", True) and checks.get(item["name"]) != "pass"
+        ]
+        if missing:
+            raise ValidationError(
+                "mandatory checks not passed: " + ", ".join(missing)
+            )
+        return self._start_rollback(
+            drill,
+            result="pass",
+            reason="human validation passed",
+            now=now,
+            actor=operator,
+        )
+
+    def fail_validation(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        reason: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        drill = self._get_drill(drill_id)
+        return self._start_rollback(
+            drill,
+            result="fail",
+            reason=reason or "human validation failed",
+            now=now,
+            actor=operator,
+        )
+
+    def abort(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        reason: str = "",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        drill = self._get_drill(drill_id)
+        return self._start_rollback(
+            drill,
+            result="abort",
+            reason=reason or "operator abort",
+            now=now,
+            actor=operator,
+        )
+
+    def recover(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        confirm: str,
+        reason: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        if str(confirm or "").strip().upper() != "RECOVER":
+            raise ValidationError("confirmation must be the literal RECOVER")
+        drill = self._get_drill(drill_id)
+        if drill["status"] not in ("AWAITING_VALIDATION", "FAILED_SAFE"):
+            raise ConflictError(
+                f"drill {drill_id} is {drill['status']} and cannot be recovered"
+            )
+        metadata = self._metadata(drill)
+        updated = self._transition(
+            drill_id,
+            "RECOVERING",
+            now,
+            metadata=json.dumps({**metadata, "mode": "recover"}, sort_keys=True),
+        )
+        payload = self._job_payload(drill)
+        payload["mode"] = "recover"
+        self._queue_job(drill_id, "recover", payload, now)
+        self.db.log_event(
+            drill_id=drill_id,
+            kind="recover_requested",
+            message=f"Catastrophe recovery requested: {reason}",
+            now=now,
+            actor=operator,
+        )
+        self._notify(
+            f"🚨 <b>Modo RECOVER</b>\nDrill: <code>{drill_id}</code>\n"
+            "No se revertirá a RedServer. El target queda como producción."
+        )
+        return updated
+
+    def finish_job(
+        self,
+        job_id: str,
+        *,
+        executor_id: str,
+        status: str,
+        result: dict[str, Any] | None = None,
+        error: str = "",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        job = self.db.get_job(job_id)
+        if not job:
+            raise NotFoundError(f"job {job_id!r} not found")
+        if job["status"] != "running":
+            raise ConflictError(f"job {job_id} is {job['status']}, not running")
+        if job["executor_id"] and job["executor_id"] != executor_id:
+            raise ConflictError("job is owned by another executor")
+        status = str(status or "").lower()
+        if status not in ("ok", "failed"):
+            raise ValidationError("job status must be ok or failed")
+        self.db.finish_job(
+            job_id,
+            status=status,
+            result=result or {},
+            error=error,
+            now=now,
+        )
+        drill = self._get_drill(job["drill_id"])
+        action = job["action"]
+        drill_id = drill["id"]
+        metadata = self._metadata(drill)
+        result = result or {}
+        if status == "failed":
+            self.db.log_event(
+                drill_id=drill_id,
+                kind=f"job_{action}_failed",
+                message=f"{action} failed: {error}",
+                now=now,
+                data={"job_id": job_id},
+            )
+            if action == "stage":
+                self._transition(drill_id, "FAILED", now, reason=error[:500])
+            elif action in ("cutover", "verify_ingress"):
+                self._start_rollback(
+                    drill, result="fail", reason=error or f"{action} failed", now=now
+                )
+            elif action == "rollback":
+                self._transition(drill_id, "FAILED_SAFE", now, reason=error[:500])
+            elif action == "start_source":
+                self._transition(drill_id, "FAILED_SAFE", now, reason=error[:500])
+            elif action == "recover":
+                self._transition(drill_id, "FAILED_SAFE", now, reason=error[:500])
+            return self._get_drill(drill_id)
+
+        if action == "stage":
+            updated = self._transition(
+                drill_id, "STAGED", now, staged_at=now.isoformat()
+            )
+            self._notify(
+                f"✅ <b>Staging completado</b>\nDrill: <code>{drill_id}</code>\n"
+                "Target restaurado y smoke tests OK.\n\n"
+                f"Segunda confirmación:\n<code>/dr_cutover {drill_id} CUTOVER</code>",
+                {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "✂️ Preparar cutover",
+                                "callback_data": f"dr:cutover:{drill_id}",
+                            }
+                        ]
+                    ]
+                },
+            )
+            return updated
+        if action == "cutover":
+            deadline = now + timedelta(
+                minutes=self.config.router_confirm_timeout_minutes
+            )
+            updated = self._transition(drill_id, "AWAITING_ROUTER", now)
+            self._update_metadata(
+                drill_id,
+                router_deadline=deadline.isoformat(),
+                router_direction="TARGET",
+            )
+            self._notify(
+                f"🛣️ <b>Cambia el DNAT del router</b>\n"
+                f"Puertos 80/443 → target.\n"
+                f"Cuando esté hecho:\n<code>/dr_router {drill_id} TARGET</code>\n\n"
+                f"Timeout: {self.config.router_confirm_timeout_minutes} min → rollback automático.",
+                {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "✅ DNAT cambiado",
+                                "callback_data": f"dr:router:{drill_id}:TARGET",
+                            }
+                        ]
+                    ]
+                },
+            )
+            return updated
+        if action == "verify_ingress":
+            services = result.get("services") or metadata.get("validation_services") or []
+            deadline = now + timedelta(hours=self.config.validation_window_hours)
+            self._update_metadata(
+                drill_id,
+                validation_services=services,
+                validation_deadline=deadline.isoformat(),
+            )
+            updated = self.db.update_drill(
+                drill_id,
+                status="AWAITING_VALIDATION",
+                validation_started_at=now.isoformat(),
+            )
+            self._notify_validation(drill_id, services, deadline)
+            return updated  # type: ignore[return-value]
+        if action == "rollback":
+            deadline = now + timedelta(
+                minutes=self.config.router_confirm_timeout_minutes
+            )
+            updated = self._transition(drill_id, "AWAITING_ROUTER_BACK", now)
+            self._update_metadata(
+                drill_id,
+                router_deadline=deadline.isoformat(),
+                router_direction="SOURCE",
+            )
+            self._notify(
+                f"🛣️ <b>Devuelve el DNAT a RedServer</b>\n"
+                f"Cuando esté hecho:\n<code>/dr_router {drill_id} SOURCE</code>",
+                {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "✅ DNAT devuelto",
+                                "callback_data": f"dr:router:{drill_id}:SOURCE",
+                            }
+                        ]
+                    ]
+                },
+            )
+            return updated
+        if action == "start_source":
+            healthy = bool(result.get("source_healthy", True))
+            if not healthy:
+                updated = self._transition(
+                    drill_id, "FAILED_SAFE", now, reason="source unhealthy"
+                )
+                self._notify(
+                    f"🚨 <b>FAILED_SAFE</b>\nDrill: <code>{drill_id}</code>\n"
+                    "RedServer no está sano. Target y VM se conservan."
+                )
+                return updated
+            result_value = str(drill.get("result") or "fail")
+            updated = self.db.update_drill(
+                drill_id,
+                status="COMPLETED",
+                completed_at=now.isoformat(),
+                source_healthy_at=now.isoformat(),
+                rto_seconds=result.get("rto_seconds"),
+                rpo_seconds=result.get("rpo_seconds"),
+            )
+            if result_value == "pass":
+                self.db.set_setting("last_successful_drill_at", now.isoformat())
+                self.db.set_setting("snoozed_until", "")
+            self._notify(
+                f"🏁 <b>Drill completado</b>\n"
+                f"Resultado: <b>{result_value}</b>\n"
+                f"RedServer sano y servicio restaurado."
+            )
+            return updated  # type: ignore[return-value]
+        if action == "recover":
+            updated = self._transition(
+                drill_id, "RECOVERED", now, completed_at=now.isoformat()
+            )
+            self._notify(
+                f"🚨 <b>Recuperación completada</b>\nDrill: <code>{drill_id}</code>"
+            )
+            return updated
+        raise ConflictError(f"unsupported action {action}")
+
+    def _notify_validation(
+        self,
+        drill_id: str,
+        services: list[dict[str, Any]],
+        deadline: datetime,
+    ) -> None:
+        lines = [
+            f"🧪 <b>Validación humana</b> · <code>{drill_id}</code>",
+            f"Ventana hasta: <b>{_format_local(deadline, self.config.tz)}</b>",
+            "",
+        ]
+        for item in services:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            label = str(item.get("display") or name)
+            mandatory = "obligatorio" if item.get("mandatory", True) else "opcional"
+            lines.append(f"• <b>{label}</b> ({name}, {mandatory})")
+        lines.append("")
+        lines.append("Marca cada servicio con los botones o con /dr_check.")
+        self._notify(
+            "\n".join(lines),
+            {
+                "inline_keyboard": [
+                    [
+                        {
+                            "text": "✅ Pass all",
+                            "callback_data": f"dr:pass:{drill_id}",
+                        },
+                        {
+                            "text": "❌ Fail drill",
+                            "callback_data": f"dr:fail:{drill_id}",
+                        },
+                    ],
+                    [
+                        {
+                            "text": "🛑 Abort",
+                            "callback_data": f"dr:abort:{drill_id}",
+                        }
+                    ],
+                ]
+            },
+        )
+        for item in services:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            if not name:
+                continue
+            key = "".join(ch for ch in name if ch.isalnum() or ch in "-_")[:20]
+            self._notify(
+                f"Servicio <b>{item.get('display') or name}</b>",
+                {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "✅ Pass",
+                                "callback_data": f"dr:check:{drill_id}:{key}:pass",
+                            },
+                            {
+                                "text": "❌ Fail",
+                                "callback_data": f"dr:check:{drill_id}:{key}:fail",
+                            },
+                        ]
+                    ]
+                },
+            )
+
+    def tick_lifecycle(self, now: datetime | None = None) -> list[str]:
+        now = now or datetime.now(self.config.tz)
+        active = self.db.active_drill()
+        if not active:
+            return []
+        metadata = self._metadata(active)
+        status = active["status"]
+        events: list[str] = []
+        if status in ("AWAITING_ROUTER", "AWAITING_ROUTER_BACK"):
+            deadline = _parse_iso(str(metadata.get("router_deadline") or ""), self.config.tz)
+            if deadline and now >= deadline:
+                if status == "AWAITING_ROUTER":
+                    self._start_rollback(
+                        active,
+                        result="fail",
+                        reason="router confirmation timeout",
+                        now=now,
+                    )
+                    events.append("router_timeout_rollback")
+                else:
+                    self._transition(
+                        active["id"],
+                        "FAILED_SAFE",
+                        now,
+                        reason="router rollback confirmation timeout",
+                    )
+                    self._notify(
+                        f"🚨 <b>FAILED_SAFE</b>\nNo se confirmó el DNAT de vuelta. "
+                        "RedServer no se arranca y la VM se conserva."
+                    )
+                    events.append("router_back_timeout_failed_safe")
+        elif status == "AWAITING_VALIDATION":
+            deadline = _parse_iso(
+                str(metadata.get("validation_deadline") or ""), self.config.tz
+            )
+            if deadline and now >= deadline:
+                self._start_rollback(
+                    active,
+                    result="timeout",
+                    reason="validation window expired",
+                    now=now,
+                )
+                events.append("validation_timeout_rollback")
+        return events
 
     def cancel(
         self,
@@ -402,6 +1107,50 @@ class DrService:
         return {"snoozed_until": until.isoformat(), "days": days}
 
     # ------------------------------------------------------------------
+    # Executor queue helpers
+    # ------------------------------------------------------------------
+    def executor_heartbeat(
+        self, executor_id: str, now: datetime | None = None
+    ) -> dict[str, Any]:
+        now = now or datetime.now(self.config.tz)
+        executor_id = str(executor_id or "").strip()
+        if not executor_id:
+            raise ValidationError("executor_id is required")
+        self.db.set_setting("executor_id", executor_id)
+        self.db.set_setting("executor_last_seen", now.isoformat())
+        return {"executor_id": executor_id, "last_seen": now.isoformat()}
+
+    def claim_executor_job(
+        self, executor_id: str, now: datetime | None = None
+    ) -> dict[str, Any] | None:
+        now = now or datetime.now(self.config.tz)
+        self.executor_heartbeat(executor_id, now)
+        return self.db.claim_job(executor_id=executor_id, now=now)
+
+    def executor_job_event(
+        self,
+        job_id: str,
+        *,
+        executor_id: str,
+        message: str,
+        now: datetime | None = None,
+    ) -> None:
+        now = now or datetime.now(self.config.tz)
+        job = self.db.get_job(job_id)
+        if not job:
+            raise NotFoundError(f"job {job_id!r} not found")
+        if job["executor_id"] and job["executor_id"] != executor_id:
+            raise ConflictError("job is owned by another executor")
+        self.db.heartbeat_job(job_id, executor_id=executor_id, now=now)
+        self.db.log_event(
+            drill_id=job["drill_id"],
+            kind=f"job_{job['action']}_event",
+            message=message[:1000],
+            now=now,
+            data={"job_id": job_id},
+        )
+
+    # ------------------------------------------------------------------
     # Read-only helpers
     # ------------------------------------------------------------------
     def list_drills(self, limit: int = 20) -> list[dict[str, Any]]:
@@ -423,6 +1172,20 @@ class DrService:
             "snoozed": "😴",
             "awaiting_approval": "⏳",
             "approved": "✅",
+            "staging": "🧱",
+            "staged": "🟡",
+            "cutting_over": "✂️",
+            "awaiting_router": "🛣️",
+            "verifying_ingress": "🔎",
+            "awaiting_validation": "🧪",
+            "rolling_back": "↩️",
+            "awaiting_router_back": "🛣️",
+            "verifying_source": "🔎",
+            "completed": "🏁",
+            "failed": "❌",
+            "failed_safe": "🚨",
+            "recovering": "🚨",
+            "recovered": "✅",
         }.get(status["state"], "⚪")
         lines = [
             f"{icon} <b>DR status</b>: {status['state'].replace('_', ' ').upper()}",
@@ -449,7 +1212,7 @@ class DrService:
             f"Controller: {status['timezone']}"
         )
         lines.append(
-            "\n<i>Phase 1 is non-destructive. No drill starts automatically.</i>"
+            "\n<i>No drill starts automatically. Destructive actions require typed confirmation.</i>"
         )
         return "\n".join(lines)
 

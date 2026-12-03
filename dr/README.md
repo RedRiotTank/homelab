@@ -92,3 +92,17 @@ Notas operativas del staging:
   restore sin pulls de registro.
 - Los informes de `/opt/dr/reports/stage-*.json` incluyen tiempos por fase y
   por paso, además del resultado de los smoke tests.
+
+## Fase 3
+
+- `executor/`: `dr-executor` systemd en el plano de control, cola de jobs y
+  ejecución asíncrona de `drctl`.
+- `controller/`: estados de cutover/validación/rollback, checks por servicio,
+  endpoints de ejecutor y comandos Telegram.
+- `controller/dr_controller/adguard.py`: actualización atómica de la regla LAN
+  con snapshot y restauración exacta.
+- `controller/dr_controller/cutover.py`: planificador/ejecutor de freeze,
+  activación, DNS, espera de router y rollback fail-safe.
+- Los overrides `docker-compose.dr.yml` bloquean side effects en el target.
+- `--dry-run` está disponible para `cutover`, `rollback`, `start-source`,
+  `verify-ingress` y `recover`.
