@@ -124,7 +124,7 @@ class Candidate:
 class HandoverSettings:
     local_staging_path: str = "/tmp/dr-handover-local.db"
     remote_snapshot_path: str = "/tmp/dr-handover.db"
-    container_snapshot_path: str = "/tmp/dr-handover-snapshot.db"
+    container_snapshot_path: str = "/var/lib/dr/handover-snapshot.db"
     health_timeout_seconds: int = 5
     health_retries: int = 30
     health_retry_interval_seconds: int = 2
@@ -145,7 +145,7 @@ class HandoverSettings:
             ),
             remote_snapshot_path=str(data.get("remote_snapshot_path", "/tmp/dr-handover.db")),
             container_snapshot_path=str(
-                data.get("container_snapshot_path", "/tmp/dr-handover-snapshot.db")
+                data.get("container_snapshot_path", "/var/lib/dr/handover-snapshot.db")
             ),
             health_timeout_seconds=int(data.get("health_timeout_seconds", 5)),
             health_retries=int(data.get("health_retries", 30)),
@@ -430,7 +430,9 @@ class HandoverManager:
         )
         command = (
             f"docker exec {shlex.quote(source.controller_container)} "
-            f"python3 -c {shlex.quote(python)} && "
+            f"python3 -c {shlex.quote(python)} && sleep 1 && "
+            f"docker exec {shlex.quote(source.controller_container)} "
+            f"test -s {shlex.quote(self.config.handover.container_snapshot_path)} && "
             f"docker cp {shlex.quote(source.controller_container)}:"
             f"{self.config.handover.container_snapshot_path} "
             f"{shlex.quote(self.config.handover.remote_snapshot_path)}"
