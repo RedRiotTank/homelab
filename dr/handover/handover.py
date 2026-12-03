@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shlex
 import subprocess
 import sys
@@ -32,6 +33,10 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+_LOCAL_PYLIB = os.environ.get("DR_PYLIB", "/opt/dr/pylib")
+if os.path.isdir(_LOCAL_PYLIB):
+    sys.path.insert(0, _LOCAL_PYLIB)
 
 try:
     import yaml
