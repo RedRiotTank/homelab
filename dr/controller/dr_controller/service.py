@@ -888,14 +888,16 @@ class DrService:
                 )
                 return updated
             result_value = str(drill.get("result") or "fail")
-            updated = self.db.update_drill(
-                drill_id,
-                status="COMPLETED",
-                completed_at=now.isoformat(),
-                source_healthy_at=now.isoformat(),
-                rto_seconds=result.get("rto_seconds"),
-                rpo_seconds=result.get("rpo_seconds"),
-            )
+            fields: dict[str, Any] = {
+                "status": "COMPLETED",
+                "completed_at": now.isoformat(),
+                "source_healthy_at": now.isoformat(),
+            }
+            if result.get("rto_seconds") is not None:
+                fields["rto_seconds"] = result["rto_seconds"]
+            if result.get("rpo_seconds") is not None:
+                fields["rpo_seconds"] = result["rpo_seconds"]
+            updated = self.db.update_drill(drill_id, **fields)
             if result_value == "pass":
                 self.db.set_setting("last_successful_drill_at", now.isoformat())
                 self.db.set_setting("snoozed_until", "")
