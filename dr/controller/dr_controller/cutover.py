@@ -66,6 +66,7 @@ class CutoverResult:
     phase_durations: dict[str, float] = field(default_factory=dict)
     source_healthy: bool | None = None
     snapshot_at: str = ""
+    services: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
     started_at: str = ""
     finished_at: str = ""
@@ -879,6 +880,7 @@ class CutoverManager:
             phase_durations=durations,
             source_healthy=source_healthy,
             snapshot_at=snapshot_at,
+            services=self._validation_services() if self.kind == "verify_ingress" else [],
             error=error,
             started_at=started.isoformat(),
             finished_at=finished.isoformat(),

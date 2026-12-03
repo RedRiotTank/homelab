@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import socket
+import shutil
 import subprocess
 import sys
 import threading
@@ -49,8 +50,23 @@ def _load_token() -> str:
         identity = os.environ.get(
             "DR_AGE_IDENTITY_FILE", "/opt/dr/secrets/age.key"
         )
+        if shutil.which("age"):
+            command = ["age", "--decrypt", "--identity", identity, str(secret)]
+        elif shutil.which("docker"):
+            command = [
+                "docker",
+                "exec",
+                "dr-controller",
+                "age",
+                "--decrypt",
+                "--identity",
+                identity,
+                str(secret),
+            ]
+        else:
+            raise ExecutorError("age CLI is not available to decrypt the token")
         completed = subprocess.run(
-            ["age", "--decrypt", "--identity", identity, str(secret)],
+            command,
             capture_output=True,
             text=True,
             check=False,

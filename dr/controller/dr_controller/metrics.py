@@ -101,5 +101,10 @@ def render_metrics(status: dict[str, Any]) -> str:
     metric("dr_bot_enabled", "gauge", "Telegram bot is configured and enabled")
     lines.append(f"dr_bot_enabled {1 if status.get('bot_enabled') else 0}")
 
+    metric("dr_executor_online", "gauge", "Phase 3 local executor heartbeat is fresh")
+    lines.append(
+        f"dr_executor_online {1 if status.get('executor_online') else 0}"
+    )
+
     lines.append("")
     return "\n".join(lines)

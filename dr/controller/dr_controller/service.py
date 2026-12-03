@@ -527,11 +527,17 @@ class DrService:
             raise ValidationError("service is required")
         if result not in ("pass", "fail"):
             raise ValidationError("result must be pass or fail")
-        known = {
-            str(item.get("name"))
+        configured = [
+            item
             for item in self._metadata(drill).get("validation_services") or []
             if isinstance(item, dict)
-        }
+        ]
+        known = {str(item.get("name")) for item in configured}
+        if service.isdigit() and configured:
+            index = int(service)
+            if index < 0 or index >= len(configured):
+                raise ValidationError(f"service index out of range: {service}")
+            service = str(configured[index].get("name") or service)
         if known and service not in known:
             raise ValidationError(f"unknown service {service!r}")
         check = self.db.set_check(
@@ -796,6 +802,7 @@ class DrService:
                 drill_id,
                 router_deadline=deadline.isoformat(),
                 router_direction="TARGET",
+                snapshot_at=result.get("snapshot_at") or "",
             )
             self._notify(
                 f"🛣️ <b>Cambia el DNAT del router</b>\n"
@@ -822,10 +829,25 @@ class DrService:
                 validation_services=services,
                 validation_deadline=deadline.isoformat(),
             )
+            cutover_at = _parse_iso(str(drill.get("cutover_at") or ""), self.config.tz)
+            snapshot_at = _parse_iso(
+                str(metadata.get("snapshot_at") or result.get("snapshot_at") or ""),
+                self.config.tz,
+            )
+            rto_seconds = (
+                (now - cutover_at).total_seconds() if cutover_at else None
+            )
+            rpo_seconds = (
+                (cutover_at - snapshot_at).total_seconds()
+                if cutover_at and snapshot_at
+                else None
+            )
             updated = self.db.update_drill(
                 drill_id,
                 status="AWAITING_VALIDATION",
                 validation_started_at=now.isoformat(),
+                rto_seconds=rto_seconds,
+                rpo_seconds=rpo_seconds,
             )
             self._notify_validation(drill_id, services, deadline)
             return updated  # type: ignore[return-value]
@@ -936,13 +958,12 @@ class DrService:
                 ]
             },
         )
-        for item in services:
+        for index, item in enumerate(services):
             if not isinstance(item, dict):
                 continue
             name = str(item.get("name") or "")
             if not name:
                 continue
-            key = "".join(ch for ch in name if ch.isalnum() or ch in "-_")[:20]
             self._notify(
                 f"Servicio <b>{item.get('display') or name}</b>",
                 {
@@ -950,11 +971,11 @@ class DrService:
                         [
                             {
                                 "text": "✅ Pass",
-                                "callback_data": f"dr:check:{drill_id}:{key}:pass",
+                                "callback_data": f"dr:check:{drill_id}:{index}:pass",
                             },
                             {
                                 "text": "❌ Fail",
-                                "callback_data": f"dr:check:{drill_id}:{key}:fail",
+                                "callback_data": f"dr:check:{drill_id}:{index}:fail",
                             },
                         ]
                     ]
