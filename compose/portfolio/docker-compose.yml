@@ -1,0 +1,16 @@
+services:
+  web-portfolio:
+    image: ${PORTFOLIO_IMAGE:-nginx:alpine}
+    container_name: ${PORTFOLIO_CONTAINER_NAME:-portfolio-web}
+    restart: unless-stopped
+    ports:
+      - "${PORTFOLIO_PORT:-127.0.0.1:8085}:80"
+    volumes:
+      - ${PORTFOLIO_HTML_DIR:-./html}:/usr/share/nginx/html:ro
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: ${PORTFOLIO_PROXY_NETWORK:-proxy_net}

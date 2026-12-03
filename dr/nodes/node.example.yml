@@ -65,6 +65,9 @@ spec:
             total_memory_gb: 32
             free_memory_gb: 16
             free_disk_gb: 200
+          capacity_policy:
+            allowed_hypervisor_actions:
+              - stop: example-hypervisor-service
         ssh:
           host: 10.0.0.50
           user: deploy
@@ -139,6 +142,12 @@ spec:
       min_free_data_gb: 60
       min_memory_gb: 10
       min_vcpu: 4
+
+  stage:
+    stage_dir: /srv/dr-stage
+    target_repo_dir: /path/to/homelab
+    image_manifest: /opt/dr/images/manifest.yml
+    snapshot: latest
 
   backup:
     default_repo: remote-primary

@@ -1,0 +1,20 @@
+services:
+  fiscus-demo:
+    image: ${FISCUS_IMAGE:-fiscus-demo:local}
+    container_name: ${FISCUS_CONTAINER_NAME:-fiscus-demo}
+    command: ["demo", "--address", ":8080"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: ${FISCUS_PROXY_NETWORK:-proxy_net}

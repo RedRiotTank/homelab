@@ -1,0 +1,21 @@
+apiVersion: dr.homelab/v1
+kind: ImageManifest
+images:
+  - name: fiscus-demo
+    image: fiscus-demo:local
+    required_for: [drill-core]
+    path: ""
+    image_id: ""
+    digest: ""
+    sha256: ""
+    size_bytes: 0
+    exported_at: ""
+  - name: pseudorandom-api
+    image: pseudorandom-api:latest
+    required_for: [drill-core]
+  - name: kitsunarr
+    image: arr-stack-kitsunarr:latest
+    required_for: [drill-core]
+  - name: backrest-verify
+    image: backrest-verify:local
+    required_for: [drill-core]

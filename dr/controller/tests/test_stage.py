@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from dr_controller.stage import StageManager
+
+
+class FakeRunner:
+    def __init__(self):
+        self.calls = []
+
+    def run(self, argv, timeout=120):
+        self.calls.append(list(argv))
+        raise AssertionError("dry-run must not call the runner")
+
+
+PROFILE = Path(__file__).resolve().parents[2] / "nodes" / "node.example.yml"
+
+
+class StageTests(unittest.TestCase):
+    def test_plan_contains_all_phase2_gates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            steps = manager.plan()
+            phases = {step.phase for step in steps}
+            self.assertIn("preflight", phases)
+            self.assertIn("prepare", phases)
+            self.assertIn("provision", phases)
+            self.assertIn("bootstrap", phases)
+            self.assertIn("restore", phases)
+            self.assertIn("start", phases)
+            self.assertTrue(any(step.name == "restore-core" for step in steps))
+            self.assertTrue(any(step.name == "start-example-stack" for step in steps))
+
+    def test_dry_run_does_not_execute_and_writes_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FakeRunner()
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+                runner=runner,
+            )
+            result = manager.run()
+            self.assertTrue(result.dry_run)
+            self.assertEqual(result.status, "planned")
+            self.assertTrue(Path(result.report_json).exists())
+            self.assertEqual(runner.calls, [])
+
+    def test_keep_omits_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                keep=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            steps = manager.plan()
+            self.assertFalse(any(step.phase == "cleanup" for step in steps))
+
+    def test_cleanup_restores_hypervisor_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                cleanup=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            steps = manager.plan()
+            self.assertTrue(any(step.phase == "cleanup" for step in steps))
+
+
+if __name__ == "__main__":
+    unittest.main()

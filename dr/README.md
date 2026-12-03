@@ -72,3 +72,12 @@ runtime. No contienen secretos.
    candidato de control (ver `bot/README.md`).
 2. Validar la cuenta atrás y los comandos DR en Telegram.
 3. No implementar acciones destructivas hasta validar la Fase 2.
+
+## Fase 2
+
+- `images/manifest.example.yml` y `images/README.md`: export cifrado de imágenes
+  locales con `docker save`.
+- `compose/fiscus-demo`, `compose/portfolio` y `compose/pseudorandom`: stacks
+  parametrizados; las imágenes locales se cargan desde `/opt/dr/images/cache`.
+- `controller/drctl`: `images export/load` y `stage --dry-run/--keep/--cleanup`.
+- El perfil real de nodo vive en `/opt/dr/nodes/<node>.yml`; no se commitea.

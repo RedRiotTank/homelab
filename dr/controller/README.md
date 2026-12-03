@@ -307,3 +307,28 @@ Los tests verifican, entre otras cosas:
 | No hay recordatorios | Estado `idle` o `snoozed` | `/dr_status`; revisar fechas. |
 | Prometheus no scrapea | `DR_BIND_IP` no es `100.64.0.11` | Revisar `/opt/dr/controller.env` y `docker compose --env-file /opt/dr/controller.env ps`. |
 | Comandos `/alerts` fallan | primary-node o Tailscale caídos | Es esperado durante el drill; los comandos DR siguen. |
+
+## Fase 2 — `drctl`
+
+El CLI vive en este directorio:
+
+```bash
+python3 dr/controller/drctl images export \
+  --manifest /opt/dr/images/manifest.yml \
+  --cache /opt/dr/images/cache \
+  --profile drill-core
+
+python3 dr/controller/drctl stage \
+  --node redserver \
+  --profile drill-core \
+  --target crimson-kvm \
+  --repo remote-primary \
+  --dry-run --cleanup
+```
+
+- `images export` guarda `docker save` en `/opt/dr/images/cache` y actualiza el
+  manifiesto local con SHA-256.
+- `stage --dry-run` genera el plan completo sin tocar origen, hipervisor ni VM.
+- `--cleanup` destruye la VM y restaura Jellyfin al terminar.
+- `--keep` deja la VM para encadenar el cutover de Fase 3.
+- `stage` real no se ejecuta desde el scheduler ni desde el bot; es explícito.

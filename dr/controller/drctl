@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Wrapper for the DR CLI. Run from any host with Python 3 + PyYAML."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# On hosts without python3-yaml, use the local vendored copy in /opt/dr/pylib.
+LOCAL_PYLIB = os.environ.get("DR_PYLIB", "/opt/dr/pylib")
+if os.path.isdir(LOCAL_PYLIB):
+    sys.path.insert(0, LOCAL_PYLIB)
+
+from dr_controller.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())
