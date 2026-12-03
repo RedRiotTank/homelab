@@ -33,6 +33,7 @@ En un candidato con el repo y PyYAML:
 ```bash
 sudo apt-get install -y python3-yaml
 # o: python3 -m pip install -r dr/handover/requirements.txt
+# Si no hay pip/sudo, el script también carga PyYAML desde /opt/dr/pylib.
 
 cd /path/to/homelab
 
