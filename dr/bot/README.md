@@ -106,7 +106,7 @@ Orden obligatorio:
 
    ```bash
    cd /opt/stacks/monitoring-stack-gpnc/core/monitoring-stack-gpnc
-   docker compose stop alertmanager-telegram-bot
+   docker compose --env-file /opt/dr/controller.env stop alertmanager-telegram-bot
    ```
 
    Comprueba que no queda ningún proceso:
@@ -132,8 +132,8 @@ Orden obligatorio:
    sudo install -d -m 700 /opt/dr
    sudo cp .env.example /opt/dr/controller.env
    # edita /opt/dr/controller.env con TELEGRAM_CONFIG_FILE y DR_*_FILE
-   docker compose up -d --build
-   docker compose logs -f dr-bot
+   docker compose --env-file /opt/dr/controller.env up -d --build
+   docker compose --env-file /opt/dr/controller.env logs -f dr-bot
    ```
 
 4. **Verificar que solo hay un poller**:

@@ -37,7 +37,7 @@ control_plane:
         identity_file: /opt/dr/secrets/ssh/id_ed25519_node-a
         known_hosts: /opt/dr/secrets/ssh/known_hosts
       compose_dir: /path/to/homelab/dr/controller
-      compose_command: "docker compose"
+      compose_command: "docker compose --env-file /opt/dr/controller.env"
       controller_container: dr-controller
       bot_container: dr-bot
       controller_image: dr-controller:local
@@ -62,7 +62,7 @@ control_plane:
         identity_file: /opt/dr/secrets/ssh/id_ed25519_node-b
         known_hosts: /opt/dr/secrets/ssh/known_hosts
       compose_dir: /path/to/homelab/dr/controller
-      compose_command: "docker compose"
+      compose_command: "docker compose --env-file /opt/dr/controller.env"
       controller_container: dr-controller
       bot_container: dr-bot
       controller_image: dr-controller:local
@@ -85,7 +85,7 @@ control_plane:
     #          identity_file: /opt/dr/secrets/ssh/id_ed25519_node-c,
     #          known_hosts: /opt/dr/secrets/ssh/known_hosts }
     #   compose_dir: /path/to/homelab/dr/controller
-    #   compose_command: "docker compose"
+    #   compose_command: "docker compose --env-file /opt/dr/controller.env"
     #   controller_container: dr-controller
     #   bot_container: dr-bot
     #   controller_image: dr-controller:local

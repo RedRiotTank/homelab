@@ -21,7 +21,7 @@ mismo token.
    corriendo en el receptor (anti-colisión).
 2. Snapshot consistente de SQLite en el nodo activo (`sqlite3.backup`).
 3. Copia del snapshot y de los secretos cifrados al receptor.
-4. `docker compose stop dr-bot dr-controller` en el origen.
+4. `docker compose --env-file /opt/dr/controller.env stop dr-bot dr-controller` en el origen.
 5. Instala la DB en el volumen `dr_state` del receptor.
 6. `docker compose up -d dr-controller dr-bot` en el receptor.
 7. Verifica `/healthz`; si falla, para el receptor y vuelve a arrancar el origen.
@@ -71,15 +71,15 @@ Además:
 
   ```bash
   cd /path/to/homelab/dr/controller
-  docker compose build
+  docker compose --env-file /opt/dr/controller.env build
   ```
 
 - Contenedores preparados pero detenidos:
 
   ```bash
   docker compose up -d
-  docker compose stop dr-bot dr-controller
-  docker compose ps
+  docker compose --env-file /opt/dr/controller.env stop dr-bot dr-controller
+  docker compose --env-file /opt/dr/controller.env ps
   ```
 
 Con `restart: unless-stopped`, un contenedor detenido manualmente no vuelve a

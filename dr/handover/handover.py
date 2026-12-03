@@ -74,7 +74,7 @@ class Candidate:
     ssh_identity_file: str = ""
     ssh_known_hosts: str = ""
     compose_dir: str = "/path/to/homelab/dr/controller"
-    compose_command: str = "docker compose"
+    compose_command: str = "docker compose --env-file /opt/dr/controller.env"
     controller_container: str = "dr-controller"
     bot_container: str = "dr-bot"
     controller_image: str = "dr-controller:local"
@@ -102,7 +102,7 @@ class Candidate:
             ssh_identity_file=str(ssh.get("identity_file", "")),
             ssh_known_hosts=str(ssh.get("known_hosts", "")),
             compose_dir=str(data.get("compose_dir", "/path/to/homelab/dr/controller")),
-            compose_command=str(data.get("compose_command", "docker compose")),
+            compose_command=str(data.get("compose_command", "docker compose --env-file /opt/dr/controller.env")),
             controller_container=str(data.get("controller_container", "dr-controller")),
             bot_container=str(data.get("bot_container", "dr-bot")),
             controller_image=str(data.get("controller_image", "dr-controller:local")),

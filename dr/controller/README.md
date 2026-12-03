@@ -136,9 +136,9 @@ El compose arranca `dr-controller` y `dr-bot`, ambos en la red `dr_internal`.
 Solo `dr-controller` publica `100.64.0.11:8787`; `dr-bot` no publica puertos.
 
 ```bash
-docker compose up -d --build
-docker compose ps
-docker compose logs -f --tail=100
+docker compose --env-file /opt/dr/controller.env up -d --build
+docker compose --env-file /opt/dr/controller.env ps
+docker compose --env-file /opt/dr/controller.env logs -f --tail=100
 ```
 
 ### Nodo pasivo (primary-node)
@@ -150,9 +150,9 @@ detenidos:
 ```bash
 cd /path/to/homelab/dr/controller
 # /opt/dr/controller.env con DR_BIND_IP=100.64.0.10
-docker compose up -d --build
-docker compose stop dr-bot dr-controller
-docker compose ps
+docker compose --env-file /opt/dr/controller.env up -d --build
+docker compose --env-file /opt/dr/controller.env stop dr-bot dr-controller
+docker compose --env-file /opt/dr/controller.env ps
 ```
 
 Los secretos cifrados y la identidad age deben estar también en el pasivo. Ver
@@ -305,5 +305,5 @@ Los tests verifican, entre otras cosas:
 | `401` en API | Falta Bearer token | Usar `Authorization: Bearer $API_TOKEN`. |
 | `age could not decrypt` | Identidad age incorrecta | Verificar `/opt/dr/secrets/age.key`. |
 | No hay recordatorios | Estado `idle` o `snoozed` | `/dr_status`; revisar fechas. |
-| Prometheus no scrapea | `DR_BIND_IP` no es `100.64.0.11` | Revisar `/opt/dr/controller.env` y `docker compose ps`. |
+| Prometheus no scrapea | `DR_BIND_IP` no es `100.64.0.11` | Revisar `/opt/dr/controller.env` y `docker compose --env-file /opt/dr/controller.env ps`. |
 | Comandos `/alerts` fallan | primary-node o Tailscale caídos | Es esperado durante el drill; los comandos DR siguen. |
