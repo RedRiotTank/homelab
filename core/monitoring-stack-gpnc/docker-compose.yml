@@ -70,7 +70,7 @@ services:
       - alertmanager
     ports:
       - "${PROMETHEUS_PORT:-9090}:9090"
-    cpus: ${MONITORING_CPUS:-0.5}
+    cpus: ${PROMETHEUS_CPUS:-1}
     mem_limit: ${PROMETHEUS_MEM_LIMIT:-1g}
     networks:
       - monitoring
@@ -91,7 +91,7 @@ services:
       - /sys:/sys:ro
       - /var/lib/docker:/var/lib/docker:ro
       - /var/run/docker.sock:/var/run/docker.sock
-    cpus: ${MONITORING_CPUS:-0.5}
+    cpus: ${MONITORING_EXPORTER_CPUS:-1}
     mem_limit: ${MONITORING_MEM_LIMIT:-512m}
     networks:
       - monitoring
@@ -113,7 +113,7 @@ services:
       - '--path.rootfs=/rootfs'
       - '--collector.filesystem.ignored-mount-points'
       - "^/(sys|proc|dev|host|etc|rootfs/var/lib/docker/containers|rootfs/var/lib/docker/overlay2|rootfs/run/docker/netns|rootfs/var/lib/docker/aufs)($$|/)"
-    cpus: ${MONITORING_CPUS:-0.5}
+    cpus: ${MONITORING_EXPORTER_CPUS:-1}
     mem_limit: ${MONITORING_MEM_LIMIT:-512m}
     networks:
       - monitoring

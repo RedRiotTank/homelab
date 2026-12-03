@@ -19,7 +19,7 @@ services:
       - /dev/disk:/dev/disk:ro
     ports:
       - "${CADVISOR_PORT:-8080}:8080"
-    cpus: ${AGENT_CPUS:-0.5}
+    cpus: ${AGENT_EXPORTER_CPUS:-1}
     mem_limit: ${AGENT_MEM_LIMIT:-256m}
       
   node-exporter:
@@ -38,7 +38,7 @@ services:
       - "^/(sys|proc|dev|host|etc|rootfs/var/lib/docker/containers|rootfs/var/lib/docker/overlay2|rootfs/run/docker/netns|rootfs/var/lib/docker/aufs)($$|/)"
     ports:
       - "${NODE_EXPORTER_PORT:-9100}:9100"
-    cpus: ${AGENT_CPUS:-0.5}
+    cpus: ${AGENT_EXPORTER_CPUS:-1}
     mem_limit: ${AGENT_MEM_LIMIT:-256m}
 
   promtail:
