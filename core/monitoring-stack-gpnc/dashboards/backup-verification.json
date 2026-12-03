@@ -953,7 +953,66 @@
                 "value": null
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "IDLE",
+                  "index": 0
+                },
+                "1": {
+                  "text": "DUE_SOON",
+                  "index": 1
+                },
+                "2": {
+                  "text": "OVERDUE",
+                  "index": 2
+                },
+                "3": {
+                  "text": "SNOOZED",
+                  "index": 3
+                },
+                "4": {
+                  "text": "AWAITING_APPROVAL",
+                  "index": 4
+                },
+                "5": {
+                  "text": "APPROVED",
+                  "index": 5
+                },
+                "6": {
+                  "text": "STAGING",
+                  "index": 6
+                },
+                "7": {
+                  "text": "CUTTING_OVER",
+                  "index": 7
+                },
+                "8": {
+                  "text": "AWAITING_VALIDATION",
+                  "index": 8
+                },
+                "9": {
+                  "text": "ROLLING_BACK",
+                  "index": 9
+                },
+                "10": {
+                  "text": "COMPLETED",
+                  "index": 10
+                },
+                "11": {
+                  "text": "FAILED",
+                  "index": 11
+                },
+                "12": {
+                  "text": "NONE",
+                  "index": 12
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -976,7 +1035,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "name"
+        "textMode": "value"
       },
       "targets": [
         {
@@ -985,10 +1044,10 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "dr_state",
+          "expr": "sum(dr_state{state=\"idle\"}) * 0\nor sum(dr_state{state=\"due_soon\"}) * 1\nor sum(dr_state{state=\"overdue\"}) * 2\nor sum(dr_state{state=\"snoozed\"}) * 3\nor sum(dr_state{state=\"awaiting_approval\"}) * 4\nor sum(dr_state{state=\"approved\"}) * 5\nor sum(dr_state{state=\"staging\"}) * 6\nor sum(dr_state{state=\"cutting_over\"}) * 7\nor sum(dr_state{state=\"awaiting_validation\"}) * 8\nor sum(dr_state{state=\"rolling_back\"}) * 9\nor sum(dr_state{state=\"completed\"}) * 10\nor sum(dr_state{state=\"failed\"}) * 11\nor vector(12)",
           "format": "table",
           "instant": true,
-          "legendFormat": "{{state}}",
+          "legendFormat": "state",
           "range": false,
           "refId": "A"
         }
@@ -1159,7 +1218,50 @@
                 "value": null
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "4": {
+                  "text": "AWAITING_APPROVAL",
+                  "index": 4
+                },
+                "5": {
+                  "text": "APPROVED",
+                  "index": 5
+                },
+                "6": {
+                  "text": "STAGING",
+                  "index": 6
+                },
+                "7": {
+                  "text": "CUTTING_OVER",
+                  "index": 7
+                },
+                "8": {
+                  "text": "AWAITING_VALIDATION",
+                  "index": 8
+                },
+                "9": {
+                  "text": "ROLLING_BACK",
+                  "index": 9
+                },
+                "10": {
+                  "text": "COMPLETED",
+                  "index": 10
+                },
+                "11": {
+                  "text": "FAILED",
+                  "index": 11
+                },
+                "12": {
+                  "text": "NONE",
+                  "index": 12
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -1182,7 +1284,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "name"
+        "textMode": "value"
       },
       "targets": [
         {
@@ -1191,10 +1293,10 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "dr_active_drill",
+          "expr": "sum(dr_active_drill{status=\"AWAITING_APPROVAL\"}) * 4\nor sum(dr_active_drill{status=\"APPROVED\"}) * 5\nor sum(dr_active_drill{status=\"STAGING\"}) * 6\nor sum(dr_active_drill{status=\"CUTTING_OVER\"}) * 7\nor sum(dr_active_drill{status=\"AWAITING_VALIDATION\"}) * 8\nor sum(dr_active_drill{status=\"ROLLING_BACK\"}) * 9\nor sum(dr_active_drill{status=\"COMPLETED\"}) * 10\nor sum(dr_active_drill{status=\"FAILED\"}) * 11\nor vector(12)",
           "format": "table",
           "instant": true,
-          "legendFormat": "{{node}} · {{profile}} · {{status}}",
+          "legendFormat": "active drill",
           "range": false,
           "refId": "A"
         }
@@ -1216,7 +1318,7 @@
       "id": 20,
       "options": {
         "mode": "markdown",
-        "content": "### DR control\n[Open the unified Telegram bot](https://t.me/REPLACE_DR_BOT?start=dr_status)\n\n- The 2-month timer **never starts a drill automatically**.\n- Controller endpoints are resolved from the local `/opt/dr/config.yml`; use Prometheus `/targets` for health.\n- Replace `REPLACE_DR_BOT` with the bot username.\n\nPhase 1 is non-destructive: no stage, cutover, DNS change or rollback is triggered from this dashboard."
+        "content": "### DR control\n[Open the unified Telegram bot](https://t.me/RedRiotServerInfraBot?start=dr_status)\n\n- The 2-month timer **never starts a drill automatically**.\n- Controller endpoints are resolved from the local `/opt/dr/config.yml`; use Prometheus `/targets` for health.\n\nPhase 1 is non-destructive: no stage, cutover, DNS change or rollback is triggered from this dashboard."
       },
       "title": "DR controls and links",
       "type": "text"
