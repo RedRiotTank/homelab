@@ -321,6 +321,12 @@ spec:
       keep_containers: [proxy]
       freeze_projects: [example]
     target:
+      exclude_projects: [headscale]
+      management_proxies:
+        - domain: vpn.example.com
+          forward_scheme: https
+          forward_host: 10.0.0.10
+          forward_port: 443
       stop_containers: [alertmanager]
       smoke:
         - name: grafana

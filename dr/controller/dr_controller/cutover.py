@@ -187,6 +187,13 @@ class CutoverManager:
         }
 
     def _target_projects(self, *, phase: str | None = None) -> list[str]:
+        excluded = {
+            str(item)
+            for item in (self.cutover_cfg.get("target") or {}).get(
+                "exclude_projects"
+            )
+            or []
+        }
         projects: list[str] = []
         for service in self.start_order:
             if service.get("phase") == "cutover":
@@ -194,7 +201,7 @@ class CutoverManager:
             if phase and service.get("phase") != phase:
                 continue
             project = str(service.get("project") or service.get("name") or "")
-            if project and project not in projects:
+            if project and project not in projects and project not in excluded:
                 projects.append(project)
         return projects
 
@@ -332,6 +339,26 @@ class CutoverManager:
             ["docker", "stop", "backrest"],
             mutating=True,
         )
+        proxies = (self.cutover_cfg.get("target") or {}).get(
+            "management_proxies"
+        ) or []
+        if proxies:
+            self._add(
+                "activate",
+                "patch-target-npm-management-proxies",
+                "target",
+                kind="npm_proxies",
+                mutating=True,
+                payload={"proxies": proxies},
+                description="Route management hostnames to the surviving source",
+            )
+            self._add(
+                "activate",
+                "restart-target-npm",
+                "target",
+                ["docker", "restart", "nginx-proxy-manager"],
+                mutating=True,
+            )
         self._add(
             "activate",
             "sanitize-target-backrest",
@@ -736,6 +763,43 @@ class CutoverManager:
             description="freeze source application containers",
         )
 
+    def _patch_npm_proxies(self, proxies: list[dict[str, Any]]) -> None:
+        script = (
+            "import json, sqlite3, sys; "
+            "items=json.loads(sys.argv[1]); "
+            "db='/data/database.sqlite'; "
+            "con=sqlite3.connect(db); "
+            "rows=con.execute('select id, domain_names from proxy_host').fetchall(); "
+            "updated=[]; "
+            "\nfor item in items:\n"
+            "  domain=item['domain']\n"
+            "  for row_id, names in rows:\n"
+            "    try: domains=json.loads(names or '[]')\n"
+            "    except Exception: domains=[]\n"
+            "    if domain in domains:\n"
+            "      con.execute('update proxy_host set forward_scheme=?, forward_host=?, forward_port=? where id=?', (item['forward_scheme'], item['forward_host'], int(item['forward_port']), row_id))\n"
+            "      updated.append(domain)\n"
+            "con.commit(); print(json.dumps({'updated': updated}))"
+        )
+        completed = run_checked(
+            self.target_runner,
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                "npm_data:/data",
+                "python:3.12-alpine",
+                "python",
+                "-c",
+                script,
+                json.dumps(proxies, sort_keys=True),
+            ],
+            timeout=120,
+            description="patch target NPM management proxies",
+        )
+        self.logger.info("NPM management proxies patched: %s", completed.stdout.strip())
+
     def _sanitize_backrest(self, runner: Any) -> None:
         script = (
             "import json; "
@@ -827,6 +891,8 @@ class CutoverManager:
                         self._run_adguard(step)
                     elif step.kind == "freeze_source":
                         self._freeze_source(step)
+                    elif step.kind == "npm_proxies":
+                        self._patch_npm_proxies(step.payload.get("proxies") or [])
                     elif step.kind == "sanitize_backrest":
                         self._sanitize_backrest(self.target_runner)
                     elif step.kind == "health":
