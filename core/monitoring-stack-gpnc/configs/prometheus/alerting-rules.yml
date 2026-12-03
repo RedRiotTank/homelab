@@ -22,11 +22,11 @@ groups:
   - alert: NodeDown
     annotations:
       summary: "Node exporter on {{ $labels.instance }} is down"
-      description: "Prometheus has been unable to scrape node-exporter on {{ $labels.instance }} (job {{ $labels.job }}) for more than 2 minutes."
+      description: "Prometheus has been unable to scrape node-exporter on {{ $labels.instance }} (job {{ $labels.job }}) for more than 5 minutes."
     labels:
       severity: critical
     expr: up{job="node-exporter"} == 0
-    for: 2m
+    for: 5m
 
   - alert: NodeHighCpuUsage
     annotations:
@@ -263,8 +263,18 @@ groups:
     annotations:
       summary: "Container {{ $labels.name }} experiencing high CPU throttling"
       description: "The container {{ $labels.name }} on instance {{ $labels.instance }} is experiencing high CPU throttling.\nVALUE = {{ $value }}"
-    expr: (rate(container_cpu_cfs_throttled_periods_total{name=~".+"}[5m]) / rate(container_cpu_cfs_periods_total{name=~".+"}[5m]) > 0.2) and on(instance, name) (container_spec_cpu_quota{name=~".+"} > 0)
-    for: 5m
+    expr: |
+      (
+        rate(container_cpu_cfs_throttled_periods_total{name=~".+"}[5m])
+        / rate(container_cpu_cfs_periods_total{name=~".+"}[5m]) > 0.25
+      )
+      and on(instance, name) (rate(container_cpu_cfs_periods_total{name=~".+"}[5m]) > 1)
+      and on(instance, name) (
+        rate(container_cpu_usage_seconds_total{name=~".+"}[5m])
+        > (container_spec_cpu_quota{name=~".+"} / container_spec_cpu_period{name=~".+"}) * 0.5
+      )
+      and on(instance, name) (container_spec_cpu_quota{name=~".+"} > 0)
+    for: 15m
     labels:
       severity: warning
 

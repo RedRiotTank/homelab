@@ -18,8 +18,23 @@ route:
   group_by: ['alertname', 'instance', 'severity']
   group_wait: 30s
   group_interval: 5m
-  repeat_interval: 4h
+  repeat_interval: 12h
   receiver: telegram
+  routes:
+    # Daily backup completions are noisy firing+resolved pairs; keep them in UAR only.
+    - matchers:
+        - alertname = BackrestBackupCompleted
+      receiver: uncomplicated-alert-receiver
+    # Informational alerts (e.g. monthly restore verification) notify once without a resolved follow-up.
+    - matchers:
+        - severity = info
+      receiver: telegram-info
+      repeat_interval: 24h
+    # Ongoing warnings remind at most once per day.
+    - matchers:
+        - severity = warning
+      receiver: telegram
+      repeat_interval: 24h
 
 receivers:
   - name: telegram
@@ -30,3 +45,16 @@ receivers:
         send_resolved: true
         parse_mode: HTML
         message: '{{ template "telegram.custom" . }}'
+
+  - name: telegram-info
+    telegram_configs:
+      - bot_token: 'REPLACE_WITH_TELEGRAM_BOT_TOKEN'
+        chat_id: 123456789
+        send_resolved: false
+        parse_mode: HTML
+        message: '{{ template "telegram.custom" . }}'
+
+  - name: uncomplicated-alert-receiver
+    webhook_configs:
+      - url: http://uncomplicated-alert-receiver:8080/alerts
+        send_resolved: false
