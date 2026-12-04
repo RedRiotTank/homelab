@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from dr_controller.stage import StageManager
+from dr_controller.stage import StageError, StageManager
 
 
 class FakeRunner:
@@ -78,6 +79,57 @@ class StageTests(unittest.TestCase):
             )
             steps = manager.plan()
             self.assertFalse(any(step.phase == "cleanup" for step in steps))
+
+    def test_wait_target_ssh_retries_and_reports_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            calls = []
+
+            def probe(command):
+                calls.append(command)
+                if len(calls) < 3:
+                    return subprocess.CompletedProcess(
+                        command, 255, "", "Connection refused"
+                    )
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            manager._wait_target_ssh(
+                timeout_seconds=1, interval=0.001, probe=probe
+            )
+            self.assertEqual(len(calls), 3)
+
+    def test_wait_target_ssh_timeout_includes_real_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+
+            def probe(command):
+                return subprocess.CompletedProcess(
+                    command, 255, "", "Permission denied (publickey)"
+                )
+
+            with self.assertRaises(StageError) as context:
+                manager._wait_target_ssh(
+                    timeout_seconds=0.05, interval=0.001, probe=probe
+                )
+            self.assertIn("Permission denied", str(context.exception))
 
     def test_cleanup_restores_hypervisor_services(self):
         with tempfile.TemporaryDirectory() as tmp:

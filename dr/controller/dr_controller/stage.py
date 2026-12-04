@@ -283,7 +283,7 @@ class StageManager:
                 "provision",
                 "wait-target-ssh",
                 "local",
-                self._wait_ssh_argv(),
+                [],
                 description="Wait until the VM answers SSH with the staging key",
             )
         else:
@@ -852,10 +852,9 @@ virt-install --connect qemu:///system \
   --noautoconsole
 """
 
-    def _wait_ssh_argv(self) -> list[str]:
-        target = self.target_ssh
-        known_hosts = target.known_hosts or "/opt/dr/secrets/ssh/known_hosts"
-        options = [
+    def _ssh_probe_command(self, target: SshTarget, known_hosts: str) -> list[str]:
+        command = [
+            "ssh",
             "-o",
             "BatchMode=yes",
             "-o",
@@ -866,18 +865,93 @@ virt-install --connect qemu:///system \
             f"UserKnownHostsFile={known_hosts}",
         ]
         if target.identity_file:
-            options += ["-i", target.identity_file]
-        ssh_cmd = "ssh " + " ".join(shlex.quote(part) for part in options)
-        ssh_cmd += f" -p {target.port} {shlex.quote(target.destination)} true"
-        return [
-            "bash",
-            "-lc",
-            f"set -e; ssh-keygen -R {shlex.quote(target.host)} -f "
-            f"{shlex.quote(known_hosts)} >/dev/null 2>&1 || true; "
-            "for i in $(seq 1 120); do "
-            f"if {ssh_cmd} >/dev/null 2>&1; then exit 0; fi; sleep 5; done; "
-            f"echo 'target {target.host} did not answer SSH in 600s' >&2; exit 1",
-        ]
+            command += ["-i", target.identity_file]
+        command += ["-p", str(target.port), target.destination, "true"]
+        return command
+
+    def _wait_target_ssh(
+        self,
+        *,
+        timeout_seconds: float | None = None,
+        interval: float | None = None,
+        probe: Any | None = None,
+    ) -> None:
+        """Wait for the target over SSH, with explicit diagnostics.
+
+        The previous shell loop could exit without a useful stderr when the
+        target was still booting. This probe keeps every attempt in Python and
+        reports the last real SSH error.
+        """
+        target = self.target_ssh
+        known_hosts = target.known_hosts or "/opt/dr/secrets/ssh/known_hosts"
+        timeout = float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else self.stage_cfg.get("target_ssh_timeout_seconds", 600)
+        )
+        interval = float(
+            interval
+            if interval is not None
+            else self.stage_cfg.get("target_ssh_interval_seconds", 5)
+        )
+        if known_hosts:
+            subprocess.run(
+                ["ssh-keygen", "-R", str(target.host), "-f", known_hosts],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        command = self._ssh_probe_command(target, known_hosts)
+        deadline = time.monotonic() + timeout
+        attempts = 0
+        last_error = ""
+        while True:
+            attempts += 1
+            try:
+                completed = (
+                    probe(command)
+                    if probe is not None
+                    else subprocess.run(
+                        command,
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=10,
+                        check=False,
+                    )
+                )
+            except subprocess.TimeoutExpired as exc:
+                last_error = f"ssh probe timed out: {exc}"
+            except Exception as exc:  # pragma: no cover - defensive
+                last_error = f"ssh probe error: {exc}"
+            else:
+                if completed.returncode == 0:
+                    self.logger.info(
+                        "target %s answered SSH after %.1fs (%s attempts)",
+                        target.host,
+                        timeout - max(0.0, deadline - time.monotonic()),
+                        attempts,
+                    )
+                    return
+                last_error = (
+                    (completed.stderr or completed.stdout or "").strip()
+                    or f"ssh exited {completed.returncode}"
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise StageError(
+                    f"target {target.host} did not answer SSH after "
+                    f"{timeout:.0f}s ({attempts} attempts); last error: "
+                    f"{last_error[-500:] or 'no stderr'}"
+                )
+            self.logger.debug(
+                "waiting for target %s SSH (%s/%ss): %s",
+                target.host,
+                attempts,
+                int(timeout),
+                last_error[-200:],
+            )
+            time.sleep(min(max(interval, 0.01), remaining))
 
     def _dns_config_script(self) -> str:
         network = self.target.get("network") or {}
@@ -1135,17 +1209,21 @@ virt-install --connect qemu:///system \
                 entry.update(status="running", duration_seconds=0.0, returncode=None)
                 started = time.monotonic()
                 try:
-                    completed = run_checked(
-                        runners[step.host],
-                        step.argv,
-                        timeout=1800,
-                        description=step.name,
-                    )
+                    if step.name == "wait-target-ssh":
+                        self._wait_target_ssh()
+                        completed = None
+                    else:
+                        completed = run_checked(
+                            runners[step.host],
+                            step.argv,
+                            timeout=1800,
+                            description=step.name,
+                        )
                     entry.update(
                         status="ok",
-                        returncode=completed.returncode,
-                        stdout_tail=self._tail(completed.stdout),
-                        stderr_tail=self._tail(completed.stderr),
+                        returncode=completed.returncode if completed else 0,
+                        stdout_tail=self._tail(completed.stdout if completed else ""),
+                        stderr_tail=self._tail(completed.stderr if completed else ""),
                     )
                 except Exception as exc:
                     entry.update(status="failed", error=str(exc))
