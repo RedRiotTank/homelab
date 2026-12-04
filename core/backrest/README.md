@@ -288,3 +288,17 @@ Because `/var/run/docker.sock` is mounted into the container, you can define **H
       docker unpause <database_container_1> <database_container_2>
 
 Alternatively, use the pre-backup hook to invoke a logical dump command (such as `docker exec <db_container> pg_dumpall > /path/to/dump.sql`).
+
+### Troubleshooting: `snapshot start hook: fatal: exit status 2`
+
+If a CoreConfigs plan fails immediately with `hook/0 ... exit status 2`, check the
+hook bind mount before investigating Restic or disk space:
+
+```bash
+docker exec backrest ls -l /data/scripts
+```
+
+`dbdump.sh` and `collect-config.sh` must exist there. A stale live checkout can
+leave `./scripts` empty even though the repository contains the files. Also
+verify `HOST_HOME_DIR` points at the real deployment user (the real value belongs
+in `/opt/dr` or the stack-local `.env`, never in this repository).
