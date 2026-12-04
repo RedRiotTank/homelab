@@ -1,3 +1,9 @@
 services:
   alertmanager:
     profiles: ["dr-alerting"]
+
+  # Prometheus declares a base dependency on alertmanager, which is excluded in
+  # the isolated DR target. Reset it explicitly so Compose can validate the
+  # project when the alerting profile is not active.
+  prometheus:
+    depends_on: !reset []

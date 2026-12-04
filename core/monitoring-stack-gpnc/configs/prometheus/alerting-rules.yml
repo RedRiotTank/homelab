@@ -457,12 +457,10 @@ groups:
 
   - alert: DRDrillAwaitingValidation
     annotations:
-      summary: "DR drill is outside Phase 1"
-      description: "The DR controller reports a state that should not occur in Phase 1. Investigate before acting."
+      summary: "DR drill is awaiting human validation"
+      description: "The DR target is live and the operator has not completed the manual validation window."
     labels:
       severity: warning
-    expr: |
-      dr_state{state=~"staging|cutting_over|awaiting_validation|rolling_back"}
-      == 1
+    expr: dr_state{state="awaiting_validation"} == 1
     for: 5m
 
