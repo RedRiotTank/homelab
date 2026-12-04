@@ -1099,16 +1099,64 @@ virt-install --connect qemu:///system \
 
     @staticmethod
     def _tailnet_bind_script(target_repo: str, tailnet_ip: str) -> str:
-        """Rewrite PORT=100.64.x.x:port env values to loopback in the target."""
-        repo = shlex.quote(target_repo)
-        ip = shlex.quote(tailnet_ip)
+        """Rewrite target-only host binds from the Tailscale IP to loopback.
+
+        This runs after the real stack environments are copied into the target
+        repo. It never touches the source Git checkout.
+        """
+        code = r'''
+import re
+import sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+ip = re.escape(sys.argv[2])
+files = sorted(
+    set(repo.rglob(".env")) | set(repo.rglob("docker-compose*.yml"))
+)
+
+def normalize(line: str) -> str:
+    line = re.sub(r"(?<!//)" + ip + r":", "127.0.0.1:", line)
+    line = re.sub(
+        r"^([A-Za-z_][A-Za-z0-9_]*)=" + ip + r"[ \t]*$",
+        r"\1=127.0.0.1",
+        line,
+    )
+    line = re.sub(r"(:-)" + ip + r"(?=[}/])", r"\g<1>127.0.0.1", line)
+    return line
+
+for path in files:
+    original = path.read_text(encoding="utf-8")
+    updated = "\n".join(normalize(line) for line in original.splitlines())
+    if original.endswith("\n"):
+        updated += "\n"
+    if updated != original:
+        path.write_text(updated, encoding="utf-8")
+
+leftovers = []
+for path in files:
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if (
+            re.search(r"(?<!//)" + ip + r":", line)
+            or re.search(r"^[A-Za-z_][A-Za-z0-9_]*=" + ip + r"[ \t]*$", line)
+            or re.search(r":-" + ip + r"(?=[}/])", line)
+        ):
+            leftovers.append(f"{path}:{number}:{line}")
+if leftovers:
+    print("uncovered Tailscale bind(s) in target repo:", file=sys.stderr)
+    for item in leftovers:
+        print(item, file=sys.stderr)
+    raise SystemExit(1)
+print(f"normalized {len(files)} target files")
+'''
         return (
-            "set -e; "
-            f"ip={ip}; repo={repo}; "
-            "find \"$repo\" -type f -name .env -print0 | "
-            "while IFS= read -r -d '' f; do "
-            "sed -i -E \"s#^([A-Za-z_][A-Za-z0-9_]*)=${ip}:#\\1=127.0.0.1:#\" "
-            "\"$f\"; done"
+            "python3 - "
+            + shlex.quote(target_repo)
+            + " "
+            + shlex.quote(tailnet_ip)
+            + " <<'PY'\n"
+            + code
+            + "PY"
         )
 
     @staticmethod

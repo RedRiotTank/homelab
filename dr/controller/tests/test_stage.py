@@ -51,8 +51,18 @@ class StageTests(unittest.TestCase):
             env = repo / ".env"
             env.write_text(
                 "PROMETHEUS_PORT=100.64.0.10:9090\n"
+                "BACKREST_EXPORTER_BIND=100.64.0.10\n"
                 "GRAFANA_PORT=127.0.0.1:3000\n"
                 "HEADSCALE_URL=http://100.64.0.10:8080\n"
+            )
+            compose = repo / "docker-compose.yml"
+            compose.write_text(
+                "services:\n"
+                "  demo:\n"
+                "    ports:\n"
+                '      - "100.64.0.10:9797:9797"\n'
+                "    environment:\n"
+                '      - BIND=${DEMO_BIND:-100.64.0.10}\n'
             )
             manager = StageManager(
                 node="node-primary",
@@ -68,8 +78,12 @@ class StageTests(unittest.TestCase):
             subprocess.run(["bash", "-c", script], check=True)
             values = env.read_text()
             self.assertIn("PROMETHEUS_PORT=127.0.0.1:9090", values)
+            self.assertIn("BACKREST_EXPORTER_BIND=127.0.0.1", values)
             self.assertIn("GRAFANA_PORT=127.0.0.1:3000", values)
             self.assertIn("HEADSCALE_URL=http://100.64.0.10:8080", values)
+            compose_values = compose.read_text()
+            self.assertIn("127.0.0.1:9797:9797", compose_values)
+            self.assertIn("${DEMO_BIND:-127.0.0.1}", compose_values)
 
     def test_plan_normalizes_tailnet_after_env_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
