@@ -355,7 +355,7 @@ class CutoverManager:
                 "identity",
                 f"stop-source-{container}",
                 "source",
-                self._docker_cmd("target", "stop", str(container)),
+                self._docker_cmd("source", "stop", str(container)),
                 mutating=True,
             )
         self._add(

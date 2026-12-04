@@ -395,6 +395,10 @@ class CutoverPlanTests(unittest.TestCase):
                 step for step in steps if step.name == "start-target-app"
             )
             self.assertEqual(target_start.argv[:3], ["sudo", "-n", "docker"])
+            source_tailscale = next(
+                step for step in steps if step.name == "stop-source-tailscale"
+            )
+            self.assertEqual(source_tailscale.argv, ["docker", "stop", "tailscale"])
 
             source = CutoverManager(
                 kind="start_source",
