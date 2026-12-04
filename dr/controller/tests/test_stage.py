@@ -104,6 +104,24 @@ class StageTests(unittest.TestCase):
             )
             self.assertIn("docker-group", names)
 
+    def test_target_compose_uses_profile_project_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            step = next(
+                item for item in manager.plan() if item.name == "start-example-stack"
+            )
+            self.assertIn("-p", step.argv)
+            self.assertIn("example", step.argv)
+
     def test_dry_run_does_not_execute_and_writes_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             runner = FakeRunner()

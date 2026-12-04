@@ -640,12 +640,17 @@ class StageManager:
             dr_override = Path(self.repo_dir) / source_path / "docker-compose.dr.yml"
             if dr_override.exists() and "docker-compose.dr.yml" not in compose_files:
                 compose_files.append("docker-compose.dr.yml")
+            project_name = str(
+                service.get("project") or service.get("name") or ""
+            )
             compose_args = [
                 "docker",
                 "compose",
                 "--project-directory",
                 f"{target_repo.rstrip('/')}/{source_path}",
             ]
+            if project_name:
+                compose_args += ["-p", project_name]
             env_file = str(service.get("env_file") or "")
             if env_file:
                 if not env_file.startswith("/"):
