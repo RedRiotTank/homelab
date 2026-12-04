@@ -1062,12 +1062,13 @@ class DrService:
             "AWAITING_APPROVAL",
             "APPROVED",
             "STAGING",
+            "FAILED_SAFE",
         ):
             raise ConflictError(
                 f"drill {drill_id} is {drill['status']} and cannot be cancelled"
             )
         cancelled_jobs = 0
-        if drill["status"] == "STAGING":
+        if drill["status"] in ("STAGING", "FAILED_SAFE"):
             cancelled_jobs = self.db.cancel_jobs(
                 drill_id,
                 reason=reason.strip() or "staging cancelled by operator",

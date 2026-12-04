@@ -135,6 +135,17 @@ class Phase3ServiceTests(unittest.TestCase):
         self.assertEqual(self.db.get_job(job["id"])["status"], "cancelled")
         self.assertIsNone(self.db.active_drill())
 
+    def test_cancel_failed_safe_closes_active_drill(self):
+        self.db.update_drill(self.drill_id, status="FAILED_SAFE")
+        cancelled = self.service.cancel(
+            self.drill_id,
+            user_id=OPERATOR,
+            reason="source restored manually",
+            now=dt(4),
+        )
+        self.assertEqual(cancelled["status"], "CANCELLED")
+        self.assertIsNone(self.db.active_drill())
+
     def test_stage_failure_keeps_drill_failed_and_notifies(self):
         class Recorder:
             def __init__(self):
@@ -365,6 +376,46 @@ spec:
 
 
 class CutoverPlanTests(unittest.TestCase):
+    def test_target_docker_uses_sudo_and_source_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "node.yml"
+            profile.write_text(PROFILE)
+            cutover = CutoverManager(
+                kind="cutover",
+                node="node-primary",
+                profile="drill-core",
+                target="crimson-kvm",
+                drill_id="dr-test",
+                profile_path=str(profile),
+                report_dir=tmp,
+                dry_run=True,
+            )
+            steps = cutover.plan()
+            target_start = next(
+                step for step in steps if step.name == "start-target-app"
+            )
+            self.assertEqual(target_start.argv[:3], ["sudo", "-n", "docker"])
+
+            source = CutoverManager(
+                kind="start_source",
+                node="node-primary",
+                profile="drill-core",
+                target="crimson-kvm",
+                drill_id="dr-test",
+                profile_path=str(profile),
+                report_dir=tmp,
+                dry_run=True,
+            )
+            steps = source.plan()
+            target_stop = next(
+                step for step in steps if step.name == "stop-target-app"
+            )
+            source_start = next(
+                step for step in steps if step.name == "start-source-app"
+            )
+            self.assertEqual(target_stop.argv[:3], ["sudo", "-n", "docker"])
+            self.assertEqual(source_start.argv[:2], ["docker", "compose"])
+
     def test_cutover_and_rollback_dry_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp) / "node.yml"

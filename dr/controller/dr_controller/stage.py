@@ -325,6 +325,14 @@ class StageManager:
         )
         self._add(
             "bootstrap",
+            "docker-group",
+            "target",
+            ["sudo", "-n", "usermod", "-aG", "docker", self.target_ssh.user],
+            mutating=True,
+            description="Allow the target deployer to use Docker without sudo",
+        )
+        self._add(
+            "bootstrap",
             "install-packages",
             "target",
             [

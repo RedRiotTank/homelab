@@ -102,6 +102,7 @@ class StageTests(unittest.TestCase):
                 names.index("copy-stack-envs"),
                 names.index("normalize-target-tailnet-binds"),
             )
+            self.assertIn("docker-group", names)
 
     def test_dry_run_does_not_execute_and_writes_report(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -230,15 +230,31 @@ class CutoverManager:
             )
         return services
 
-    def _compose(self, project: str, verb: str, *, timeout: int | None = None) -> list[str]:
-        argv = ["docker", "compose", "-p", project, verb]
+    @staticmethod
+    def _docker_prefix(host: str) -> list[str]:
+        # The target's deployer gets passwordless sudo from cloud-init. The
+        # source deployer uses its docker group membership (no sudo password).
+        return ["sudo", "-n"] if host == "target" else []
+
+    def _docker_cmd(self, host: str, *args: str) -> list[str]:
+        return self._docker_prefix(host) + ["docker", *args]
+
+    def _docker_shell(self, host: str) -> str:
+        return "sudo -n docker" if host == "target" else "docker"
+
+    def _compose(
+        self, host: str, project: str, verb: str, *, timeout: int | None = None
+    ) -> list[str]:
+        argv = self._docker_cmd(host, "compose", "-p", project, verb)
         if verb == "stop" and timeout is not None:
             argv += ["--timeout", str(timeout)]
         return argv
 
-    def _compose_up(self, project: str, service: str, profile: str) -> list[str]:
-        return [
-            "docker",
+    def _compose_up(
+        self, host: str, project: str, service: str, profile: str
+    ) -> list[str]:
+        return self._docker_cmd(
+            host,
             "compose",
             "-p",
             project,
@@ -247,7 +263,7 @@ class CutoverManager:
             "up",
             "-d",
             service,
-        ]
+        )
 
     def _add(
         self,
@@ -317,7 +333,7 @@ class CutoverManager:
                 "prepare_target",
                 f"stop-target-{container}",
                 "target",
-                ["bash", "-lc", f"docker stop {shlex.quote(str(container))} >/dev/null 2>&1 || true"],
+                ["bash", "-lc", f"{self._docker_shell('target')} stop {shlex.quote(str(container))} >/dev/null 2>&1 || true"],
                 mutating=True,
             )
         self._add(
@@ -339,14 +355,14 @@ class CutoverManager:
                 "identity",
                 f"stop-source-{container}",
                 "source",
-                ["docker", "stop", str(container)],
+                self._docker_cmd("target", "stop", str(container)),
                 mutating=True,
             )
         self._add(
             "activate",
             "stop-target-backrest",
             "target",
-            ["docker", "stop", "backrest"],
+            self._docker_cmd("target", "stop", "backrest"),
             mutating=True,
         )
         proxies = (self.cutover_cfg.get("target") or {}).get(
@@ -366,7 +382,7 @@ class CutoverManager:
                 "activate",
                 "restart-target-npm",
                 "target",
-                ["docker", "restart", "nginx-proxy-manager"],
+                self._docker_cmd("target", "restart", "nginx-proxy-manager"),
                 mutating=True,
             )
         self._add(
@@ -382,7 +398,7 @@ class CutoverManager:
                 "activate",
                 f"start-target-{project}",
                 "target",
-                self._compose(project, "start"),
+                self._compose("target", project, "start"),
                 mutating=True,
             )
         target_identity = identity.get("target_start") or []
@@ -397,7 +413,7 @@ class CutoverManager:
                     "identity",
                     f"start-target-{service}",
                     "target",
-                    self._compose_up(project, service, profile),
+                    self._compose_up("target", project, service, profile),
                     mutating=True,
                 )
         self._add(
@@ -437,7 +453,7 @@ class CutoverManager:
                     "target_stop",
                     f"stop-target-{container}",
                     "target",
-                    ["bash", "-lc", f"docker stop {shlex.quote(container)} >/dev/null 2>&1 || true"],
+                    ["bash", "-lc", f"{self._docker_shell('target')} stop {shlex.quote(container)} >/dev/null 2>&1 || true"],
                     mutating=True,
                 )
         self._add(
@@ -464,7 +480,7 @@ class CutoverManager:
                 "target_stop",
                 f"stop-target-{project}",
                 "target",
-                self._compose(project, "stop"),
+                self._compose("target", project, "stop"),
                 mutating=True,
             )
         for project in self._projects():
@@ -472,7 +488,7 @@ class CutoverManager:
                 "source_start",
                 f"start-source-{project}",
                 "source",
-                self._compose(project, "start"),
+                self._compose("source", project, "start"),
                 mutating=True,
             )
         identity = self._identity()
@@ -485,7 +501,7 @@ class CutoverManager:
                     "source_start",
                     f"start-source-{container}",
                     "source",
-                    ["bash", "-lc", f"docker start {shlex.quote(container)} >/dev/null 2>&1 || true"],
+                    ["bash", "-lc", f"{self._docker_shell('source')} start {shlex.quote(container)} >/dev/null 2>&1 || true"],
                     mutating=True,
                 )
         self._add(
@@ -569,7 +585,7 @@ class CutoverManager:
                     "recover",
                     f"start-target-{service}",
                     "target",
-                    self._compose_up(project, service, profile),
+                    self._compose_up("target", project, service, profile),
                     mutating=True,
                 )
         self._add(
@@ -783,7 +799,8 @@ class CutoverManager:
         )
         completed = run_checked(
             self.target_runner,
-            [
+            self._docker_prefix("target")
+            + [
                 "docker",
                 "run",
                 "--rm",
@@ -811,7 +828,8 @@ class CutoverManager:
         )
         run_checked(
             runner,
-            [
+            self._docker_prefix("target")
+            + [
                 "docker",
                 "run",
                 "--rm",

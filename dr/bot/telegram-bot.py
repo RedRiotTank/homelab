@@ -200,17 +200,26 @@ def dr_api(method: str, path: str, payload: dict | None = None) -> dict:
         headers=headers,
         method=method.upper(),
     )
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            raw = response.read().decode("utf-8")
-            return json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as error:
-        raw = error.read().decode("utf-8", errors="replace")
+    last_error = None
+    for attempt in range(2):
         try:
-            detail = json.loads(raw).get("detail", raw)
-        except json.JSONDecodeError:
-            detail = raw
-        raise RuntimeError(f"DR API {error.code}: {detail}") from error
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read(2_000_000).decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as error:
+            raw = error.read().decode("utf-8", errors="replace")
+            try:
+                detail = json.loads(raw).get("detail", raw)
+            except json.JSONDecodeError:
+                detail = raw
+            raise RuntimeError(f"DR API {error.code}: {detail}") from error
+        except (ConnectionError, TimeoutError, urllib.error.URLError) as error:
+            last_error = error
+            if attempt == 0:
+                time.sleep(1)
+                continue
+            raise RuntimeError(f"DR API unavailable: {error}") from error
+    raise RuntimeError(f"DR API unavailable: {last_error}")
 
 
 def escape(value: object) -> str:
