@@ -135,7 +135,17 @@ class Phase3ServiceTests(unittest.TestCase):
         self.assertEqual(self.db.get_job(job["id"])["status"], "cancelled")
         self.assertIsNone(self.db.active_drill())
 
-    def test_stage_failure_keeps_drill_failed(self):
+    def test_stage_failure_keeps_drill_failed_and_notifies(self):
+        class Recorder:
+            def __init__(self):
+                self.messages = []
+
+            def send(self, text, kind="reminder", reply_markup=None):
+                self.messages.append(text)
+                return True
+
+        recorder = Recorder()
+        self.service.set_notifier(recorder)
         self.service.approve(
             self.drill_id, user_id=OPERATOR, confirm="node-primary", now=dt(2)
         )
@@ -144,10 +154,14 @@ class Phase3ServiceTests(unittest.TestCase):
             job["id"],
             executor_id="exec-test",
             status="failed",
-            error="restore failed",
+            error="stage failed at provision/wait-target-ssh: timeout",
             now=dt(2),
         )
         self.assertEqual(failed["status"], "FAILED")
+        self.assertTrue(any("FAILED" in message for message in recorder.messages))
+        self.assertTrue(
+            any("provision/wait-target-ssh" in message for message in recorder.messages)
+        )
 
     def test_router_timeout_rolls_back(self):
         self._stage()

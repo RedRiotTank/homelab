@@ -496,6 +496,26 @@ class StageManager:
             ],
             mutating=True,
         )
+        tailnet_ip = str(self.source.get("tailscale_ip") or "")
+        if tailnet_ip:
+            self._add(
+                "restore",
+                "normalize-target-tailnet-binds",
+                "target",
+                [
+                    "sudo",
+                    "-n",
+                    "bash",
+                    "-c",
+                    self._tailnet_bind_script(target_repo, tailnet_ip),
+                ],
+                mutating=True,
+                description=(
+                    "Rebind target ports that use the source Tailscale IP to "
+                    "loopback until the target owns that identity"
+                ),
+            )
+
         self._add(
             "restore",
             "create-image-cache-dir",
@@ -1076,6 +1096,20 @@ virt-install --connect qemu:///system \
         else:
             feed = f"docker exec -i {shlex.quote(container)} sh -lc {shlex.quote(command)} < {shlex.quote(dump_path)}"
         return f"set -euo pipefail; [ -f {shlex.quote(dump_path)} ]; {feed}"
+
+    @staticmethod
+    def _tailnet_bind_script(target_repo: str, tailnet_ip: str) -> str:
+        """Rewrite PORT=100.64.x.x:port env values to loopback in the target."""
+        repo = shlex.quote(target_repo)
+        ip = shlex.quote(tailnet_ip)
+        return (
+            "set -e; "
+            f"ip={ip}; repo={repo}; "
+            "find \"$repo\" -type f -name .env -print0 | "
+            "while IFS= read -r -d '' f; do "
+            "sed -i -E \"s#^([A-Za-z_][A-Za-z0-9_]*)=${ip}:#\\1=127.0.0.1:#\" "
+            "\"$f\"; done"
+        )
 
     @staticmethod
     def _volume_restore_script(stage_dir: str) -> str:

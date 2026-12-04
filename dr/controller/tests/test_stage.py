@@ -44,6 +44,51 @@ class StageTests(unittest.TestCase):
             self.assertTrue(any(step.name == "restore-core" for step in steps))
             self.assertTrue(any(step.name == "start-example-stack" for step in steps))
 
+    def test_tailnet_bind_normalization_rewrites_only_port_bindings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            env = repo / ".env"
+            env.write_text(
+                "PROMETHEUS_PORT=100.64.0.10:9090\n"
+                "GRAFANA_PORT=127.0.0.1:3000\n"
+                "HEADSCALE_URL=http://100.64.0.10:8080\n"
+            )
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            script = manager._tailnet_bind_script(str(repo), "100.64.0.10")
+            subprocess.run(["bash", "-c", script], check=True)
+            values = env.read_text()
+            self.assertIn("PROMETHEUS_PORT=127.0.0.1:9090", values)
+            self.assertIn("GRAFANA_PORT=127.0.0.1:3000", values)
+            self.assertIn("HEADSCALE_URL=http://100.64.0.10:8080", values)
+
+    def test_plan_normalizes_tailnet_after_env_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            names = [step.name for step in manager.plan()]
+            self.assertLess(
+                names.index("copy-stack-envs"),
+                names.index("normalize-target-tailnet-binds"),
+            )
+
     def test_dry_run_does_not_execute_and_writes_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             runner = FakeRunner()

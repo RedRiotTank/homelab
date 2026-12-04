@@ -9,7 +9,9 @@ actions are deliberately absent until later phases.
 from __future__ import annotations
 
 import calendar
+import html
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -759,6 +761,22 @@ class DrService:
                 now=now,
                 data={"job_id": job_id},
             )
+            if action in ("stage", "cutover", "rollback"):
+                failed_step = ""
+                match = re.search(r"failed at ([^:\n]+):", error)
+                if match:
+                    failed_step = match.group(1).strip()
+                detail = error.strip()[-1200:]
+                self._notify(
+                    f"❌ <b>{html.escape(action)} FAILED</b>\n"
+                    f"Drill: <code>{html.escape(drill_id)}</code>\n"
+                    + (
+                        f"Paso: <code>{html.escape(failed_step)}</code>\n"
+                        if failed_step
+                        else ""
+                    )
+                    + f"\n<pre>{html.escape(detail)}</pre>"
+                )
             if action == "stage":
                 self._transition(drill_id, "FAILED", now, reason=error[:500])
             elif action in ("cutover", "verify_ingress"):
