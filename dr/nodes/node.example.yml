@@ -186,6 +186,12 @@ spec:
       rclone_config_secret: rclone_config
 
   restore:
+    rclone_media:
+      enabled: false
+      remote: "example:"
+      mount_dir: /mnt/media
+      cache_dir: /srv/rclone-cache
+      config: /run/dr/rclone.conf
     profiles:
       drill-core:
         core: true
@@ -242,6 +248,7 @@ spec:
       - docker-compose-plugin
       - restic
       - rclone
+      - fuse3
       - rsync
       - sqlite3
       - jq

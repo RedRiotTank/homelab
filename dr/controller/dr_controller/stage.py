@@ -112,6 +112,7 @@ class StageManager:
         self.logger = logger or logging.getLogger("dr-stage")
         self.data = self._load_profile()
         spec = self.data.get("spec") or {}
+        self.spec = spec
         self.source = spec.get("source") or {}
         self.target = self._get_target(spec)
         self.hypervisor = self.target.get("hypervisor") or {}
@@ -522,6 +523,63 @@ class StageManager:
                     "Rebind target ports that use the source Tailscale IP to "
                     "loopback until the target owns that identity"
                 ),
+            )
+
+        self._add(
+            "restore",
+            "verify-target-envs",
+            "target",
+            ["sudo", "-n", "bash", "-c", self._verify_env_script(self._env_pairs(stage_dir, target_repo))],
+            description="Ensure every backed-up Komodo/stack .env reached the target",
+        )
+        npm_cfg = (self.spec.get("ingress") or {}).get("npm") or {}
+        npm_policies = npm_cfg.get("access_lists") or []
+        npm_required = npm_cfg.get("required_hosts") or []
+        if npm_policies or npm_required:
+            npm_db = str(
+                npm_cfg.get("database_path")
+                or "/var/lib/docker/volumes/npm_data/_data/database.sqlite"
+            )
+            self._add(
+                "restore",
+                "enforce-npm-policy",
+                "target",
+                [
+                    "sudo",
+                    "-n",
+                    "python3",
+                    f"{target_repo.rstrip('/')}/dr/controller/dr_controller/npm.py",
+                    "--db",
+                    npm_db,
+                    "--policies-json",
+                    json.dumps(npm_policies, sort_keys=True),
+                    "--required-hosts-json",
+                    json.dumps(npm_required, sort_keys=True),
+                ],
+                mutating=True,
+                description="Enforce NPM access lists and required proxy hosts",
+            )
+        if any(
+            str(item.get("project") or item.get("name")) == "komodo"
+            for item in (self.services.get("start_order") or [])
+        ):
+            self._add(
+                "restore",
+                "materialize-komodo-stacks",
+                "target",
+                ["sudo", "-n", "bash", "-c", self._komodo_materialize_script(target_repo)],
+                mutating=True,
+                description="Expose restored stacks under /opt/stacks for Komodo",
+            )
+        rclone_cfg = self.restore.get("rclone_media") or {}
+        if rclone_cfg.get("enabled"):
+            self._add(
+                "restore",
+                "install-rclone-media",
+                "target",
+                ["sudo", "-n", "bash", "-c", self._rclone_media_script(rclone_cfg)],
+                mutating=True,
+                description="Mount the rclone media tree required by Romm",
             )
 
         self._add(
@@ -1173,6 +1231,91 @@ print(f"normalized {len(files)} target files")
         )
 
     @staticmethod
+    def _verify_env_script(pairs: list[str]) -> str:
+        lines = "\n".join(pairs)
+        return (
+            "set -e; "
+            "while IFS='|' read -r srcroot dst; do "
+            "[ -d \"$srcroot\" ] || continue; "
+            "src=$(find \"$srcroot\" -type f -name .env | head -n1); "
+            "[ -n \"$src\" ] || continue; "
+            "[ -s \"$dst\" ] || { echo \"missing target env: $dst (from $src)\" >&2; exit 1; }; "
+            "done <<'DR_ENV_VERIFY'\n"
+            f"{lines}\n"
+            "DR_ENV_VERIFY"
+        )
+
+    def _komodo_materialize_script(self, target_repo: str) -> str:
+        lines = ["set -e", "install -d -m 0755 /opt/stacks"]
+        for service in self.services.get("start_order") or []:
+            source = str(service.get("source") or "")
+            if not source or source.startswith("/"):
+                continue
+            project = str(service.get("project") or service.get("name") or "")
+            if not project:
+                continue
+            target = f"{target_repo.rstrip('/')}/{source.rstrip('/')}"
+            lines.append(
+                f"ln -sfn {shlex.quote(target)} {shlex.quote('/opt/stacks/' + project)}"
+            )
+        return "; ".join(lines)
+
+    @staticmethod
+    def _rclone_media_script(cfg: dict[str, Any]) -> str:
+        remote = str(cfg.get("remote") or "")
+        mount_dir = str(cfg.get("mount_dir") or "/mnt/media")
+        cache_dir = str(cfg.get("cache_dir") or "/srv/rclone-cache")
+        config = str(cfg.get("config") or "/run/dr/rclone.conf")
+        service = str(cfg.get("service_name") or "rclone-media")
+        if not remote:
+            raise StageError("rclone_media.remote is required")
+        unit = f"""set -e
+install -d -m 0755 {shlex.quote(mount_dir)} {shlex.quote(cache_dir)}
+install -d -m 0700 /root/.config/rclone
+install -m 0600 {shlex.quote(config)} /root/.config/rclone/rclone.conf
+cat > /etc/systemd/system/{service}.service <<'UNIT'
+[Unit]
+Description=rclone media mount for Romm
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/rclone mount {remote} {mount_dir} \\
+  --config /root/.config/rclone/rclone.conf \\
+  --allow-other \\
+  --dir-cache-time 1h \\
+  --vfs-cache-mode full \\
+  --vfs-cache-max-age 24h \\
+  --vfs-cache-max-size 20G \\
+  --vfs-cache-dir {cache_dir} \\
+  --vfs-read-chunk-size 32M \\
+  --vfs-read-chunk-size-limit 256M \\
+  --buffer-size 64M \\
+  --poll-interval 0 \\
+  --log-file /var/log/rclone-media.log \\
+  --log-level ERROR
+ExecStop=/bin/fusermount -u {mount_dir}
+Restart=on-failure
+RestartSec=10
+User=root
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now {service}
+for i in $(seq 1 60); do
+  if mountpoint -q {shlex.quote(mount_dir)}; then echo "rclone media mounted"; exit 0; fi
+  sleep 2
+done
+echo "rclone media did not mount" >&2
+journalctl -u {service} -n 30 --no-pager >&2 || true
+exit 1
+"""
+        return unit
+
+    @staticmethod
     def _volume_restore_script(stage_dir: str) -> str:
         return (
             f"set -e; src={shlex.quote(stage_dir)}/core/backup/docker_volumes; "
@@ -1214,6 +1357,10 @@ print(f"normalized {len(files)} target files")
                 continue
             destination = f"{repo}/{source.rstrip('/')}/.env"
             for root in (
+                # Prefer the real Komodo-rendered .env that was restored into
+                # /opt on the target; it is the exact production environment.
+                f"/opt/compose/{project}",
+                f"/opt/stacks/{project}",
                 f"{stage_dir}/core/data/stack-envs/opt/stacks/{project}",
                 f"{stage_dir}/core/backup/opt/compose/{project}",
                 f"{stage_dir}/core/backup/opt/stacks/{project}",

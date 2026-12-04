@@ -104,6 +104,67 @@ class StageTests(unittest.TestCase):
             )
             self.assertIn("docker-group", names)
 
+    def test_komodo_materialization_and_rclone_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            manager.services = {
+                "start_order": [
+                    {
+                        "name": "komodo",
+                        "project": "komodo",
+                        "source": "core/komodo",
+                    }
+                ]
+            }
+            script = manager._komodo_materialize_script("/restored/repo")
+            self.assertIn("/opt/stacks", script)
+            self.assertIn("/restored/repo/core/komodo", script)
+            unit = manager._rclone_media_script(
+                {
+                    "remote": "example:",
+                    "mount_dir": "/mnt/media",
+                    "cache_dir": "/srv/cache",
+                    "config": "/run/dr/rclone.conf",
+                }
+            )
+            self.assertIn("rclone mount example: /mnt/media", unit)
+            self.assertIn("mountpoint -q /mnt/media", unit)
+
+    def test_env_pairs_include_komodo_compose_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            manager.services = {
+                "start_order": [
+                    {
+                        "name": "appflowy",
+                        "project": "appflowy",
+                        "source": "compose/appflowy",
+                    }
+                ]
+            }
+            pairs = manager._env_pairs("/stage", "/target")
+            joined = "\n".join(pairs)
+            self.assertIn("core/backup/opt/compose/appflowy", joined)
+            self.assertIn("/target/compose/appflowy/.env", joined)
+
     def test_target_compose_uses_profile_project_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = StageManager(
