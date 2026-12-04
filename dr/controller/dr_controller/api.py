@@ -32,6 +32,13 @@ EXECUTOR_JOB_ROUTE = re.compile(r"^/api/v1/executor/jobs/([^/]+)(?:/(event|finis
 MAX_BODY_BYTES = 64 * 1024
 
 
+def _clip(value: object, limit: int) -> str:
+    text = "" if value is None else str(value)
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"... [truncated {len(text) - limit} chars]"
+
+
 def _make_handler(service: DrService, config: Config, logger: logging.Logger):
     class Handler(BaseHTTPRequestHandler):
         server_version = "dr-controller/0.1"
@@ -143,14 +150,26 @@ def _make_handler(service: DrService, config: Config, logger: logging.Logger):
                 match = DRILL_ROUTE.match(path)
                 if match and match.group(2) is None:
                     drill = service.get_drill(match.group(1))
-                    events = service.get_drill_events(match.group(1))
+                    events = service.get_drill_events(match.group(1), limit=30)
+                    jobs = service.db.list_jobs(drill["id"], limit=20)
+                    # Keep the logs endpoint bounded: failed jobs can carry a
+                    # full traceback and event payloads can be large. The bot
+                    # only renders the last few entries.
+                    for event in events:
+                        event["message"] = _clip(event.get("message"), 1000)
+                        event["data"] = _clip(event.get("data"), 1000)
+                    for job in jobs:
+                        job["error"] = _clip(job.get("error"), 2000)
+                        job["payload"] = _clip(job.get("payload"), 1000)
+                        job["result"] = _clip(job.get("result"), 2000)
+                    drill["reason"] = _clip(drill.get("reason"), 1000)
                     self._json(
                         HTTPStatus.OK,
                         {
                             "drill": drill,
                             "events": events,
                             "checks": service.db.list_checks(drill["id"]),
-                            "jobs": service.db.list_jobs(drill["id"]),
+                            "jobs": jobs,
                         },
                     )
                     return
