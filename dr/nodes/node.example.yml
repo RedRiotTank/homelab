@@ -337,6 +337,8 @@ spec:
         - project: tailscale
           service: client
           profile: dr-side-effects
+          source: core/tailscale-client
+          compose_files: [docker-compose.yml]
       target_stop:
         - container: tailscale
       source_start:

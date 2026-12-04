@@ -359,6 +359,8 @@ spec:
       target_start:
         - project: tailscale
           service: client
+          source: core/tailscale
+          compose_files: [docker-compose.yml]
       target_stop:
         - container: tailscale
       source_start:
@@ -399,6 +401,12 @@ class CutoverPlanTests(unittest.TestCase):
                 step for step in steps if step.name == "stop-source-tailscale"
             )
             self.assertEqual(source_tailscale.argv, ["docker", "stop", "tailscale"])
+            target_tailscale = next(
+                step for step in steps if step.name == "start-target-client"
+            )
+            self.assertIn("--project-directory", target_tailscale.argv)
+            self.assertIn("core/tailscale", " ".join(target_tailscale.argv))
+            self.assertIn("docker-compose.yml", " ".join(target_tailscale.argv))
 
             source = CutoverManager(
                 kind="start_source",
@@ -419,6 +427,11 @@ class CutoverPlanTests(unittest.TestCase):
             )
             self.assertEqual(target_stop.argv[:3], ["sudo", "-n", "docker"])
             self.assertEqual(source_start.argv[:2], ["docker", "compose"])
+            names = [step.name for step in steps]
+            self.assertLess(
+                names.index("start-source-tailscale"),
+                names.index("start-source-proxy"),
+            )
 
     def test_cutover_and_rollback_dry_run(self):
         with tempfile.TemporaryDirectory() as tmp:

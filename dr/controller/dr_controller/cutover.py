@@ -109,6 +109,9 @@ class CutoverManager:
         self.hypervisor = self.target.get("hypervisor") or {}
         self.start_order = (spec.get("services") or {}).get("start_order") or []
         self.cutover_cfg = spec.get("cutover") or {}
+        self.target_repo = str(
+            (spec.get("stage") or {}).get("target_repo_dir") or "/path/to/homelab"
+        )
         self.adguard_cfg = ((spec.get("ingress") or {}).get("internal") or {}).get(
             "adguard"
         ) or {}
@@ -251,19 +254,22 @@ class CutoverManager:
         return argv
 
     def _compose_up(
-        self, host: str, project: str, service: str, profile: str
+        self,
+        host: str,
+        project: str,
+        service: str,
+        profile: str,
+        source: str = "",
+        compose_files: list[str] | None = None,
     ) -> list[str]:
-        return self._docker_cmd(
-            host,
-            "compose",
-            "-p",
-            project,
-            "--profile",
-            profile,
-            "up",
-            "-d",
-            service,
-        )
+        argv = self._docker_cmd(host, "compose", "-p", project)
+        if source:
+            directory = f"{self.target_repo.rstrip('/')}/{source}"
+            argv += ["--project-directory", directory]
+            for name in compose_files or ["docker-compose.yml"]:
+                argv += ["-f", f"{directory}/{name}"]
+        argv += ["--profile", profile, "up", "-d", service]
+        return argv
 
     def _add(
         self,
@@ -408,12 +414,16 @@ class CutoverManager:
             project = str(item.get("project") or "")
             service = str(item.get("service") or "")
             profile = str(item.get("profile") or "dr-side-effects")
+            source = str(item.get("source") or "")
+            compose_files = item.get("compose_files") or None
             if project and service:
                 self._add(
                     "identity",
                     f"start-target-{service}",
                     "target",
-                    self._compose_up("target", project, service, profile),
+                    self._compose_up(
+                        "target", project, service, profile, source, compose_files
+                    ),
                     mutating=True,
                 )
         self._add(
@@ -475,6 +485,19 @@ class CutoverManager:
         )
 
     def _plan_start_source(self) -> None:
+        identity = self._identity()
+        for item in identity.get("source_start") or []:
+            if not isinstance(item, dict):
+                continue
+            container = str(item.get("container") or "")
+            if container:
+                self._add(
+                    "source_start",
+                    f"start-source-{container}",
+                    "source",
+                    ["bash", "-lc", f"{self._docker_shell('source')} start {shlex.quote(container)} >/dev/null 2>&1 || true"],
+                    mutating=True,
+                )
         for project in reversed(self._target_projects()):
             self._add(
                 "target_stop",
@@ -491,19 +514,6 @@ class CutoverManager:
                 self._compose("source", project, "start"),
                 mutating=True,
             )
-        identity = self._identity()
-        for item in identity.get("source_start") or []:
-            if not isinstance(item, dict):
-                continue
-            container = str(item.get("container") or "")
-            if container:
-                self._add(
-                    "source_start",
-                    f"start-source-{container}",
-                    "source",
-                    ["bash", "-lc", f"{self._docker_shell('source')} start {shlex.quote(container)} >/dev/null 2>&1 || true"],
-                    mutating=True,
-                )
         self._add(
             "source_verify",
             "source-ssh",
@@ -580,12 +590,16 @@ class CutoverManager:
             project = str(item.get("project") or "")
             service = str(item.get("service") or "")
             profile = str(item.get("profile") or "dr-side-effects")
+            source = str(item.get("source") or "")
+            compose_files = item.get("compose_files") or None
             if project and service:
                 self._add(
                     "recover",
                     f"start-target-{service}",
                     "target",
-                    self._compose_up("target", project, service, profile),
+                    self._compose_up(
+                        "target", project, service, profile, source, compose_files
+                    ),
                     mutating=True,
                 )
         self._add(
