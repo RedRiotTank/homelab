@@ -1040,19 +1040,34 @@ class DrService:
         now = now or datetime.now(self.config.tz)
         operator = self._authorize(user_id)
         drill = self._get_drill(drill_id)
-        if drill["status"] not in ("AWAITING_APPROVAL", "APPROVED"):
+        if drill["status"] not in (
+            "AWAITING_APPROVAL",
+            "APPROVED",
+            "STAGING",
+        ):
             raise ConflictError(
                 f"drill {drill_id} is {drill['status']} and cannot be cancelled"
+            )
+        cancelled_jobs = 0
+        if drill["status"] == "STAGING":
+            cancelled_jobs = self.db.cancel_jobs(
+                drill_id,
+                reason=reason.strip() or "staging cancelled by operator",
+                now=now,
             )
         updated = self.db.update_drill(
             drill_id,
             status="CANCELLED",
             reason=reason.strip()[:500],
+            completed_at=now.isoformat(),
         )
         self.db.log_event(
             drill_id=drill_id,
             kind="cancelled",
-            message=f"Drill cancelled. Reason: {reason.strip() or 'not provided'}",
+            message=(
+                f"Drill cancelled. Reason: {reason.strip() or 'not provided'}; "
+                f"jobs cancelled: {cancelled_jobs}"
+            ),
             now=now,
             actor=operator,
         )

@@ -163,6 +163,13 @@ def _default_repo(node: str) -> str:
 
 def _command(job: dict[str, Any], repo_dir: str) -> list[str]:
     payload = job.get("payload") or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise ExecutorError(f"job payload is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ExecutorError("job payload must be a JSON object")
     action = str(job.get("action") or "")
     node = str(payload.get("node") or "")
     profile = str(payload.get("profile") or "drill-core")
@@ -253,16 +260,16 @@ def run_job(
     log_dir: Path,
 ) -> None:
     job_id = str(job["id"])
-    command = _command(job, repo_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"{job_id}.log"
-    client.event(job_id, "executor started: " + " ".join(command[:8]))
     stop = threading.Event()
     heartbeat = threading.Thread(
         target=_heartbeat_loop, args=(client, job_id, stop), daemon=True
     )
     heartbeat.start()
     try:
+        command = _command(job, repo_dir)
+        client.event(job_id, "executor started: " + " ".join(command[:8]))
         with log_path.open("w", encoding="utf-8") as handle:
             handle.write("$ " + " ".join(command) + "\n")
             handle.flush()

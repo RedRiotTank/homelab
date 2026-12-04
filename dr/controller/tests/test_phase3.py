@@ -119,6 +119,22 @@ class Phase3ServiceTests(unittest.TestCase):
         self.assertEqual(rolling["status"], "ROLLING_BACK")
         self.assertEqual(rolling["result"], "fail")
 
+    def test_cancel_staging_cancels_running_job(self):
+        self.service.approve(
+            self.drill_id, user_id=OPERATOR, confirm="node-primary", now=dt(2)
+        )
+        job = self.service.claim_executor_job("exec-test", dt(2))
+        self.assertEqual(job["status"], "running")
+        cancelled = self.service.cancel(
+            self.drill_id,
+            user_id=OPERATOR,
+            reason="stuck executor cleanup",
+            now=dt(2, 13),
+        )
+        self.assertEqual(cancelled["status"], "CANCELLED")
+        self.assertEqual(self.db.get_job(job["id"])["status"], "cancelled")
+        self.assertIsNone(self.db.active_drill())
+
     def test_stage_failure_keeps_drill_failed(self):
         self.service.approve(
             self.drill_id, user_id=OPERATOR, confirm="node-primary", now=dt(2)

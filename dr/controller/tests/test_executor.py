@@ -25,6 +25,19 @@ class ExecutorCommandTests(unittest.TestCase):
         self.assertIn("repo-primary", command)
         self.assertIn("/repo/dr/controller/drctl", command)
 
+    def test_payload_from_sqlite_may_be_json_string(self):
+        command = _command(
+            {
+                "action": "stage",
+                "drill_id": "dr-1",
+                "payload": '{"node":"node-primary","profile":"drill-core",'
+                '"target":"crimson-kvm","repo":"repo-primary"}',
+            },
+            "/repo",
+        )
+        self.assertIn("--keep", command)
+        self.assertIn("repo-primary", command)
+
     def test_cutover_and_recovery_actions(self):
         for action, expected in (
             ("cutover", "cutover"),

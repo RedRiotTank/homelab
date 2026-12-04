@@ -371,6 +371,25 @@ class Database:
             self._conn.commit()
         return self.get_job(job_id)
 
+    def cancel_jobs(
+        self,
+        drill_id: str,
+        *,
+        reason: str,
+        now: datetime,
+    ) -> int:
+        with self._lock:
+            cursor = self._conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'cancelled', error = ?, finished_at = ?
+                WHERE drill_id = ? AND status IN ('queued', 'running')
+                """,
+                (reason[:4000], _now_iso(now), drill_id),
+            )
+            self._conn.commit()
+        return int(cursor.rowcount)
+
     def queued_job_count(self, drill_id: str | None = None) -> int:
         with self._lock:
             if drill_id:
