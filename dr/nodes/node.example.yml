@@ -189,7 +189,7 @@ spec:
     rclone_media:
       enabled: false
       binary: /opt/dr/bin/rclone
-      binary_cache: /opt/dr/images/cache/rclone
+      binary_cache: /path/to/homelab/.dr-rclone
       binary_target: /usr/local/bin/rclone
       remote: "example:"
       mount_dir: /mnt/media
