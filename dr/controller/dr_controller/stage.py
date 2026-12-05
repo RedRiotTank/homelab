@@ -573,11 +573,30 @@ class StageManager:
             )
         rclone_cfg = self.restore.get("rclone_media") or {}
         if rclone_cfg.get("enabled"):
+            binary = str(rclone_cfg.get("binary") or "/opt/dr/bin/rclone")
+            binary_cache = str(
+                rclone_cfg.get("binary_cache") or "/opt/dr/images/cache/rclone"
+            )
+            self._add(
+                "restore",
+                "copy-rclone-binary",
+                "local",
+                [
+                    "rsync",
+                    "-a",
+                    "-e",
+                    self._rsync_ssh(self.target_ssh),
+                    binary,
+                    f"{self.target_ssh.destination}:{binary_cache}",
+                ],
+                mutating=True,
+                description="Copy the Romm-compatible rclone binary to the target",
+            )
             self._add(
                 "restore",
                 "install-rclone-media",
                 "target",
-                ["sudo", "-n", "bash", "-c", self._rclone_media_script(rclone_cfg)],
+                ["sudo", "-n", "bash", "-c", self._rclone_media_script(rclone_cfg, stage_dir)],
                 mutating=True,
                 description="Mount the rclone media tree required by Romm",
             )
@@ -1261,17 +1280,22 @@ print(f"normalized {len(files)} target files")
         return "; ".join(lines)
 
     @staticmethod
-    def _rclone_media_script(cfg: dict[str, Any]) -> str:
+    def _rclone_media_script(cfg: dict[str, Any], stage_dir: str) -> str:
         remote = str(cfg.get("remote") or "")
         mount_dir = str(cfg.get("mount_dir") or "/mnt/media")
         cache_dir = str(cfg.get("cache_dir") or "/srv/rclone-cache")
         config = str(cfg.get("config") or "/run/dr/rclone.conf")
         service = str(cfg.get("service_name") or "rclone-media")
+        binary = str(cfg.get("binary_target") or "/usr/local/bin/rclone")
+        staged_binary = str(
+            cfg.get("binary_cache") or "/opt/dr/images/cache/rclone"
+        )
         if not remote:
             raise StageError("rclone_media.remote is required")
         unit = f"""set -e
 install -d -m 0755 {shlex.quote(mount_dir)} {shlex.quote(cache_dir)}
 install -d -m 0700 /root/.config/rclone
+install -m 0755 {shlex.quote(staged_binary)} {shlex.quote(binary)}
 install -m 0600 {shlex.quote(config)} /root/.config/rclone/rclone.conf
 cat > /etc/systemd/system/{service}.service <<'UNIT'
 [Unit]
@@ -1281,14 +1305,13 @@ Wants=network-online.target
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/rclone mount {remote} {mount_dir} \\
-  --config /root/.config/rclone/rclone.conf \\
+TimeoutStartSec=300
+ExecStart={binary} mount {remote} {mount_dir} \\
   --allow-other \\
   --dir-cache-time 1h \\
   --vfs-cache-mode full \\
   --vfs-cache-max-age 24h \\
-  --vfs-cache-max-size 20G \\
-  --vfs-cache-dir {cache_dir} \\
+  --vfs-cache-max-size 60G \\
   --vfs-read-chunk-size 32M \\
   --vfs-read-chunk-size-limit 256M \\
   --buffer-size 64M \\

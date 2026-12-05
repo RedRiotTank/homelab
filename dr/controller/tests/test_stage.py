@@ -134,10 +134,15 @@ class StageTests(unittest.TestCase):
                     "mount_dir": "/mnt/media",
                     "cache_dir": "/srv/cache",
                     "config": "/run/dr/rclone.conf",
-                }
+                    "binary_target": "/usr/local/bin/rclone",
+                    "binary_cache": "/cache/rclone",
+                },
+                "/srv/dr-stage",
             )
             self.assertIn("rclone mount example: /mnt/media", unit)
             self.assertIn("mountpoint -q /mnt/media", unit)
+            self.assertIn("/cache/rclone", unit)
+            self.assertNotIn("--vfs-cache-dir", unit)
 
     def test_env_pairs_include_komodo_compose_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
