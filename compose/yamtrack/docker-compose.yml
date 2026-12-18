@@ -16,7 +16,8 @@ services:
       - TZ=${TZ:-UTC}
       - SECRET=${YAMTRACK_SECRET}
       - REDIS_URL=redis://yamtrack-redis:6379
-      - URLS=${YAMTRACK_URLS:-https://yamtrack.redriottank.com}
+      - URLS=${YAMTRACK_URLS:-https://review.redriottank.com}
+      - HARDCOVER_API=${HARDCOVER_API:-}
       - REGISTRATION=${YAMTRACK_REGISTRATION:-true}
     volumes:
       - ${YAMTRACK_DATA_DIR:-/opt/compose/yamtrack/db}:/yamtrack/db

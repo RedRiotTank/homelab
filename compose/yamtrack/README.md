@@ -28,7 +28,7 @@ Proxy Manager over `proxy_net` as `http://yamtrack:8000`. No host port is
 published.
 
 `YAMTRACK_URLS` must match the public origin exactly (for example
-`https://yamtrack.example.com`) so Django accepts CSRF-protected requests
+`https://review.redriottank.com`) so Django accepts CSRF-protected requests
 behind the reverse proxy.
 
 ## Manual deployment
