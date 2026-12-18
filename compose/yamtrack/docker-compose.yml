@@ -18,6 +18,7 @@ services:
       - REDIS_URL=redis://yamtrack-redis:6379
       - URLS=${YAMTRACK_URLS:-https://review.redriottank.com}
       - HARDCOVER_API=${HARDCOVER_API:-}
+      - IGDB_SECRET=${IGDB_SECRET:-}
       - REGISTRATION=${YAMTRACK_REGISTRATION:-true}
     volumes:
       - ${YAMTRACK_DATA_DIR:-/opt/compose/yamtrack/db}:/yamtrack/db
