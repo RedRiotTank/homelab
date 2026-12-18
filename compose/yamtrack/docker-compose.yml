@@ -1,0 +1,39 @@
+services:
+  yamtrack:
+    build:
+      context: https://github.com/RedRiotTank/Yamtrack.git#dev
+      dockerfile: Dockerfile
+    image: ${YAMTRACK_IMAGE:-yamtrack-custom:latest}
+    container_name: ${YAMTRACK_CONTAINER_NAME:-yamtrack}
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 1g
+    depends_on:
+      - redis
+    environment:
+      - PUID=${PUID:-1001}
+      - PGID=${PGID:-1001}
+      - TZ=${TZ:-UTC}
+      - SECRET=${YAMTRACK_SECRET}
+      - REDIS_URL=redis://redis:6379
+      - URLS=${YAMTRACK_URLS:-https://yamtrack.redriottank.com}
+      - REGISTRATION=${YAMTRACK_REGISTRATION:-true}
+    volumes:
+      - ${YAMTRACK_DATA_DIR:-/opt/compose/yamtrack/db}:/yamtrack/db
+    networks:
+      - yamtrack_internal
+
+  redis:
+    image: redis:${YAMTRACK_REDIS_VERSION:-8-alpine}
+    container_name: ${YAMTRACK_REDIS_CONTAINER_NAME:-yamtrack-redis}
+    restart: unless-stopped
+    cpus: 0.25
+    mem_limit: 256m
+    volumes:
+      - ${YAMTRACK_REDIS_DIR:-/opt/compose/yamtrack/redis}:/data
+    networks:
+      - yamtrack_internal
+
+networks:
+  yamtrack_internal:
+    name: yamtrack_internal

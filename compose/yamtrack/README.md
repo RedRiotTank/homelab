@@ -1,0 +1,42 @@
+# Yamtrack (custom fork)
+
+Self-hosted media tracker for movies, TV shows, anime, manga, games, books,
+comics, and board games. This stack builds the container image from the
+custom fork so the Physical Ownership Tracking feature is included.
+
+## Structure
+
+- **`docker-compose.yml`**: Portable stack definition. Builds Yamtrack from
+  `https://github.com/RedRiotTank/Yamtrack.git#dev` and runs Redis alongside it.
+- **`docker-compose.override.yml`**: Attaches the services to the shared
+  `proxy_net` and `monitoring_net` networks and adds Promtail logging labels.
+- **`.env.example`**: Template for required environment variables.
+- **`/opt/compose/yamtrack/db`**: Persistent SQLite database (outside Git).
+- **`/opt/compose/yamtrack/redis`**: Persistent Redis data (outside Git).
+
+## Deployment with Komodo
+
+1. Add this directory as a Stack in Komodo, pointing to `compose/yamtrack` in
+   the homelab repository.
+2. Provide the environment variables from `.env.example` in the Stack
+   environment (Komodo writes its own `.env`; do not commit a real `.env`).
+3. Deploy the Stack. Komodo clones the homelab repository, and Docker Compose
+   builds the custom image from the fork before starting the containers.
+
+Yamtrack listens on port `8000` inside the container and is reached by Nginx
+Proxy Manager over `proxy_net` as `http://yamtrack:8000`. No host port is
+published.
+
+`YAMTRACK_URLS` must match the public origin exactly (for example
+`https://yamtrack.example.com`) so Django accepts CSRF-protected requests
+behind the reverse proxy.
+
+## Manual deployment
+
+```bash
+cp .env.example .env
+$EDITOR .env
+docker compose up -d --build
+```
+
+Check logs with `docker compose logs -f yamtrack`.

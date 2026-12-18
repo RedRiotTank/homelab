@@ -1,0 +1,24 @@
+services:
+  yamtrack:
+    networks:
+      - yamtrack_internal
+      - proxy_net
+      - monitoring_net
+    labels:
+      logging_jobname: "yamtrack"
+      logging: "promtail"
+
+  redis:
+    networks:
+      - yamtrack_internal
+      - monitoring_net
+    labels:
+      logging_jobname: "yamtrack"
+      logging: "promtail"
+
+networks:
+  proxy_net:
+    external: true
+  monitoring_net:
+    external: true
+    name: monitoring
