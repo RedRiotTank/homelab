@@ -1,13 +1,14 @@
-# Yamtrack (custom fork)
+# Floppy (custom fork)
 
-Self-hosted media tracker for movies, TV shows, anime, manga, games, books,
-comics, and board games. This stack builds the container image from the
-custom fork so the Physical Ownership Tracking feature is included.
+Floppy is the self-hosted media tracker (formerly Yamtrack) for movies, TV
+shows, anime, manga, games, books, comics, and board games. This stack builds
+the container image from the custom Floppy fork so the Floppy customizations
+and physical ownership tracking features are included.
 
 ## Structure
 
-- **`docker-compose.yml`**: Portable stack definition. Builds Yamtrack from
-  `https://github.com/RedRiotTank/Yamtrack.git#dev` and runs Redis alongside it.
+- **`docker-compose.yml`**: Portable stack definition. Builds Floppy from
+  `https://github.com/RedRiotTank/Floppy.git#dev` and runs Redis alongside it.
 - **`docker-compose.override.yml`**: Attaches the services to the shared
   `proxy_net` and `monitoring_net` networks and adds Promtail logging labels.
 - **`.env.example`**: Template for required environment variables.
@@ -23,7 +24,7 @@ custom fork so the Physical Ownership Tracking feature is included.
 3. Deploy the Stack. Komodo clones the homelab repository, and Docker Compose
    builds the custom image from the fork before starting the containers.
 
-Yamtrack listens on port `8000` inside the container and is reached by Nginx
+The app listens on port `8000` inside the container and is reached by Nginx
 Proxy Manager over `proxy_net` as `http://yamtrack:8000`. No host port is
 published.
 

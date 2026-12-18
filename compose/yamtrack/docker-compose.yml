@@ -1,7 +1,7 @@
 services:
   yamtrack:
     build:
-      context: https://github.com/RedRiotTank/Yamtrack.git#dev
+      context: https://github.com/RedRiotTank/Floppy.git#dev
       dockerfile: Dockerfile
     image: ${YAMTRACK_IMAGE:-yamtrack-custom:latest}
     container_name: ${YAMTRACK_CONTAINER_NAME:-yamtrack}
