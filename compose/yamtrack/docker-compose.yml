@@ -9,13 +9,13 @@ services:
     cpus: 1
     mem_limit: 1g
     depends_on:
-      - redis
+      - yamtrack-redis
     environment:
       - PUID=${PUID:-1001}
       - PGID=${PGID:-1001}
       - TZ=${TZ:-UTC}
       - SECRET=${YAMTRACK_SECRET}
-      - REDIS_URL=redis://redis:6379
+      - REDIS_URL=redis://yamtrack-redis:6379
       - URLS=${YAMTRACK_URLS:-https://yamtrack.redriottank.com}
       - REGISTRATION=${YAMTRACK_REGISTRATION:-true}
     volumes:
@@ -23,7 +23,7 @@ services:
     networks:
       - yamtrack_internal
 
-  redis:
+  yamtrack-redis:
     image: redis:${YAMTRACK_REDIS_VERSION:-8-alpine}
     container_name: ${YAMTRACK_REDIS_CONTAINER_NAME:-yamtrack-redis}
     restart: unless-stopped
