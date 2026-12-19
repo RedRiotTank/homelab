@@ -14,6 +14,7 @@ and physical ownership tracking features are included.
 - **`.env.example`**: Template for required environment variables.
 - **`/opt/compose/yamtrack/db`**: Persistent SQLite database (outside Git).
 - **`/opt/compose/yamtrack/redis`**: Persistent Redis data (outside Git).
+- **`/srv/appdata/yamtrack/image-cache`**: Persistent cache for saved-library artwork (outside Git).
 
 ## Deployment with Komodo
 

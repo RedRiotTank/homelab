@@ -19,9 +19,11 @@ services:
       - URLS=${YAMTRACK_URLS:-https://review.redriottank.com}
       - HARDCOVER_API=${HARDCOVER_API:-}
       - IGDB_SECRET=${IGDB_SECRET:-}
-      - REGISTRATION=${YAMTRACK_REGISTRATION:-true}
+      - REGISTRATION=${YAMTRACK_REGISTRATION:-false}
+      - FLOPPY_IMAGE_CACHE_DIR=/floppy/image-cache
     volumes:
       - ${YAMTRACK_DATA_DIR:-/opt/compose/yamtrack/db}:/yamtrack/db
+      - ${YAMTRACK_IMAGE_CACHE_DIR:-/srv/appdata/yamtrack/image-cache}:/floppy/image-cache
     networks:
       - yamtrack_internal
 
