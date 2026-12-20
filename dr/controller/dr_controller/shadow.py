@@ -203,6 +203,73 @@ else:
 '''
 
 
+NPM_SYNC_CONFIG_SCRIPT = r"""
+import fs from "node:fs";
+import db from "/app/db.js";
+import internalNginx from "/app/internal/nginx.js";
+import ProxyHost from "/app/models/proxy_host.js";
+
+const operation = (process.env.DR_SYNC_ACTION || "apply").toLowerCase();
+const hostnames = new Set(
+  JSON.parse(process.env.DR_SYNC_HOSTNAMES || "[]").map((item) =>
+    String(item).toLowerCase(),
+  ),
+);
+const rows = await ProxyHost.query();
+const matched = [];
+for (const row of rows) {
+  let names = row.domain_names;
+  if (typeof names === "string") {
+    try {
+      names = JSON.parse(names);
+    } catch {
+      names = [];
+    }
+  }
+  if (!Array.isArray(names)) names = [];
+  if (
+    names.some((name) => hostnames.has(String(name).toLowerCase()))
+  ) {
+    matched.push(row);
+  }
+}
+const generated = [];
+const removed = [];
+for (const row of matched) {
+  const configName = internalNginx.getConfigName("proxy_host", row.id);
+  const isDeleted = row.is_deleted === true || row.is_deleted === 1;
+  if (operation === "remove" || isDeleted) {
+    for (const suffix of ["", ".err"]) {
+      const target = configName + suffix;
+      if (fs.existsSync(target)) {
+        fs.unlinkSync(target);
+        removed.push(target);
+      }
+    }
+  } else {
+    const full = await ProxyHost.query()
+      .findById(row.id)
+      .withGraphFetched("[access_list.[clients,items], certificate]");
+    await internalNginx.generateConfig("proxy_host", full);
+    generated.push(configName);
+  }
+}
+if (generated.length || removed.length) {
+  await internalNginx.reload();
+} else {
+  await internalNginx.test();
+}
+const summary = {
+  operation,
+  generated,
+  removed,
+  matched: matched.map((row) => row.id),
+};
+await db().destroy();
+console.log(JSON.stringify(summary));
+"""
+
+
 class ShadowManager:
     def __init__(
         self,
@@ -600,11 +667,16 @@ class ShadowManager:
         )
         self._add(
             "setup",
-            "restart-target-npm",
+            "sync-shadow-npm-configs",
             "target",
-            ["sudo", "-n", "docker", "restart", self.npm_container],
+            kind="npm_shadow",
+            action="sync_configs",
             mutating=True,
-            description="Reload NPM configuration from the database",
+            payload={
+                "operation": "apply",
+                "hostnames": [item["hostname"] for item in self.host_mappings],
+            },
+            description="Generate NPM proxy host .conf files and reload OpenResty",
         )
         self._add(
             "setup",
@@ -650,7 +722,15 @@ class ShadowManager:
             "local",
             kind="adguard",
             action="verify_dns",
-            description="Verify dr-* hostnames resolve to the target",
+            description="Verify dr-* hostnames resolve exclusively to the target",
+        )
+        self._add(
+            "verify",
+            "verify-shadow-https",
+            "target",
+            kind="health",
+            action="shadow_https",
+            description="Smoke check curl -kI https://dr-* against the target NPM",
         )
         self._add(
             "verify",
@@ -707,12 +787,14 @@ class ShadowManager:
         )
         self._add(
             "cleanup",
-            "restart-target-npm",
+            "sync-shadow-npm-configs",
             "target",
-            ["sudo", "-n", "docker", "restart", self.npm_container],
+            kind="npm_shadow",
+            action="sync_configs",
             mutating=True,
+            payload={"operation": "remove", "hostnames": hostnames},
             best_effort=libvirt,
-            description="Reload target NPM without shadow aliases",
+            description="Remove shadow NPM .conf files and reload OpenResty",
         )
         if libvirt:
             self._add(
@@ -806,6 +888,15 @@ class ShadowManager:
     def _age_identity() -> str:
         return os.environ.get("DR_AGE_IDENTITY_FILE", "/opt/dr/secrets/age.key")
 
+    def _adguard_rewrite_ips(self) -> list[str]:
+        ips: set[str] = set()
+        for item in self.adguard_cfg.get("rules") or []:
+            text = item.get("rule") if isinstance(item, dict) else str(item)
+            for match in re.finditer(r"dnsrewrite=([0-9.]+)", str(text or "")):
+                if match.group(1) != self.target_ip:
+                    ips.add(match.group(1))
+        return sorted(ips)
+
     def _run_adguard(self, step: ShadowStep) -> None:
         hostnames = [
             str(item["hostname"])
@@ -814,9 +905,16 @@ class ShadowManager:
         ]
         target_ip = self._state_target_ip()
         client = self._adguard_client()
+        state = self._load_state()
+        excluded = state.get("adguard_excluded")
+        if not isinstance(excluded, list):
+            excluded = self._adguard_rewrite_ips()
         if step.action == "add":
-            snapshot = client.add_shadow_rewrites(hostnames, target_ip=target_ip)
-            state = self._load_state()
+            snapshot = client.add_shadow_rewrites(
+                hostnames,
+                target_ip=target_ip,
+                excluded_rewrite_ips=excluded,
+            )
             state.update(
                 {
                     "drill_id": self.report_id,
@@ -826,31 +924,39 @@ class ShadowManager:
                     "target_ip": target_ip,
                     "hosts": self.host_mappings,
                     "adguard_added": snapshot.added,
+                    "adguard_excluded": snapshot.excluded,
                     "snapshot_at": snapshot.fetched_at,
                 }
             )
             self._save_state(state)
             return
         if step.action == "remove":
-            removed = client.remove_shadow_rewrites(hostnames, target_ip=target_ip)
-            state = self._load_state()
+            removed = client.remove_shadow_rewrites(
+                hostnames,
+                target_ip=target_ip,
+                excluded_rewrite_ips=excluded,
+            )
             state["adguard_removed"] = removed
             self._save_state(state)
             return
         if step.action == "verify_removed":
-            client.verify_no_shadow_rewrites(hostnames, target_ip=target_ip)
+            client.verify_no_shadow_rewrites(
+                hostnames,
+                target_ip=target_ip,
+                excluded_rewrite_ips=excluded,
+            )
             return
         if step.action == "verify_dns":
             failures = []
             for hostname in hostnames:
                 answers = client.resolve(hostname)
-                if target_ip not in answers:
+                if set(answers) != {target_ip}:
                     failures.append(
                         f"{hostname} -> {', '.join(answers) or 'no answer'}"
                     )
             if failures:
                 raise ShadowError(
-                    f"shadow DNS did not resolve to {target_ip}: "
+                    f"shadow DNS must resolve exclusively to {target_ip}: "
                     + "; ".join(failures)
                 )
             return
@@ -859,6 +965,48 @@ class ShadowManager:
     def _run_npm_shadow(self, step: ShadowStep) -> None:
         action = step.action
         payload = step.payload
+        if action == "sync_configs":
+            operation = str(payload.get("operation") or "apply")
+            hostnames = [
+                str(item) for item in (payload.get("hostnames") or []) if item
+            ]
+            argv = self._docker_prefix("target") + [
+                "docker",
+                "exec",
+                "-e",
+                f"DR_SYNC_ACTION={operation}",
+                "-e",
+                "DR_SYNC_HOSTNAMES=" + json.dumps(hostnames),
+                self.npm_container,
+                "node",
+                "--input-type=module",
+                "-e",
+                NPM_SYNC_CONFIG_SCRIPT,
+            ]
+            completed = run_checked(
+                self.target_runner,
+                argv,
+                timeout=180,
+                description=f"shadow NPM config sync ({operation})",
+            )
+            output = (completed.stdout or "").strip()
+            self._last_message = output[-400:]
+            try:
+                result = json.loads(output.splitlines()[-1]) if output else {}
+            except json.JSONDecodeError:
+                result = {}
+            state = self._load_state()
+            state["npm_configs"] = result
+            self._save_state(state)
+            if operation == "apply":
+                expected = set(hostnames)
+                matched = int(len(result.get("generated") or []))
+                if matched != len(expected):
+                    raise ShadowError(
+                        f"NPM generated {matched} shadow config(s), "
+                        f"expected {len(expected)}"
+                    )
+            return
         script = f"{self.target_repo}/dr/controller/dr_controller/npm.py"
         argv = self._docker_prefix("target") + [
             "python3",
@@ -914,6 +1062,49 @@ class ShadowManager:
             description=f"shadow env {step.action}",
         )
         self._last_message = (completed.stdout or "").strip()[-400:]
+
+    def _shadow_https_smoke(self) -> None:
+        hosts = self._state_hosts()
+        failures: list[str] = []
+        checks: list[str] = []
+        for item in hosts:
+            hostname = str(item.get("hostname") or "")
+            mandatory = bool(item.get("mandatory", True))
+            if not hostname:
+                continue
+            completed = self.target_runner.run(
+                [
+                    "curl",
+                    "-kIsS",
+                    "--max-time",
+                    "10",
+                    "--resolve",
+                    f"{hostname}:443:127.0.0.1",
+                    "-o",
+                    "/dev/null",
+                    "-w",
+                    "%{http_code}",
+                    f"https://{hostname}/",
+                ],
+                timeout=25,
+            )
+            code = (completed.stdout or "").strip()
+            checks.append(f"{hostname}={code or completed.returncode}")
+            bad = (
+                completed.returncode != 0
+                or not code
+                or code == "000"
+                or code.startswith("5")
+                or (mandatory and code == "404")
+            )
+            if bad:
+                detail = (completed.stderr or completed.stdout or "").strip()[-200:]
+                failures.append(f"{hostname} -> {code or completed.returncode} {detail}")
+        self._last_message = ", ".join(checks)[-400:]
+        if failures:
+            raise ShadowError(
+                "shadow HTTPS smoke check failed: " + "; ".join(failures)
+            )
 
     def _target_smoke(self) -> None:
         checks = (self.spec.get("cutover") or {}).get("target", {}).get("smoke") or []
@@ -1048,6 +1239,8 @@ class ShadowManager:
                     elif step.kind == "health":
                         if step.action == "target_smoke":
                             self._target_smoke()
+                        elif step.action == "shadow_https":
+                            self._shadow_https_smoke()
                         elif step.action == "source_docker":
                             self._source_docker_health()
                             source_healthy = True

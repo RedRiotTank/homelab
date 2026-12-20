@@ -239,16 +239,23 @@ def _parse_result(stdout: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         pass
     decoder = json.JSONDecoder()
-    for index in range(len(text) - 1, -1, -1):
-        if text[index] != "{":
+    best: dict[str, Any] | None = None
+    best_span = -1
+    for index, char in enumerate(text):
+        if char != "{":
             continue
         try:
-            value, _ = decoder.raw_decode(text[index:])
+            value, end = decoder.raw_decode(text, index)
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict):
-            return value
-    return {}
+            # Prefer the widest complete object.  Scanning backwards used to
+            # pick nested trailing objects such as ``"payload": {}``.
+            span = end - index
+            if span > best_span:
+                best = value
+                best_span = span
+    return best if best is not None else {}
 
 
 def _heartbeat_loop(

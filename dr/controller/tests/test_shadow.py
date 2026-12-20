@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from dr_controller.adguard import AdGuardClient
 from dr_controller.config import Config
 from dr_controller.db import Database
-from dr_controller.executor import _command
+from dr_controller.executor import _command, _parse_result
 from dr_controller.npm import (
     NPMError,
     apply_shadow_proxy_hosts,
@@ -25,6 +25,7 @@ from dr_controller.npm import (
 from dr_controller.service import ConflictError, DrService, NotFoundError, ValidationError
 from dr_controller.shadow import (
     ENV_OVERRIDE_SCRIPT,
+    NPM_SYNC_CONFIG_SCRIPT,
     ShadowManager,
     validate_env_override_entries,
 )
@@ -280,10 +281,10 @@ class FakeAdGuard:
 
 
 class ShadowAdGuardTests(unittest.TestCase):
-    def test_shadow_rewrites_prepend_and_remove_exactly(self):
+    def test_shadow_rewrites_prepend_exceptions_and_remove_exactly(self):
         original = [
             "||example.com^$client=~172.20.0.1,dnsrewrite=192.168.1.10",
-            "||vpn.example.com^$client=192.168.1.0/24,dnsrewrite=192.168.1.10",
+            "||example.com^$client=172.20.0.1,dnsrewrite=100.64.0.1",
         ]
         fake = FakeAdGuard(original)
         client = AdGuardClient(
@@ -294,23 +295,42 @@ class ShadowAdGuardTests(unittest.TestCase):
             transport=fake,
         )
         hosts = ["dr-dashboard.example.com", "dr-komodo.example.com"]
-        snapshot = client.add_shadow_rewrites(hosts, target_ip="192.168.1.20")
-        self.assertEqual(
-            snapshot.added,
-            [
-                "||dr-dashboard.example.com^$important,dnsrewrite=192.168.1.20",
-                "||dr-komodo.example.com^$important,dnsrewrite=192.168.1.20",
-            ],
+        snapshot = client.add_shadow_rewrites(
+            hosts,
+            target_ip="192.168.1.20",
+            excluded_rewrite_ips=["192.168.1.10", "100.64.0.1"],
         )
-        self.assertEqual(fake.rules[:2], snapshot.added)
-        self.assertEqual(fake.rules[2:], original)
-        # Re-running is idempotent.
-        client.add_shadow_rewrites(hosts, target_ip="192.168.1.20")
-        self.assertEqual(len(fake.rules), len(original) + 2)
-        removed = client.remove_shadow_rewrites(hosts, target_ip="192.168.1.20")
-        self.assertEqual(len(removed), 2)
+        expected_added = [
+            "||dr-dashboard.example.com^$important,dnsrewrite=192.168.1.20",
+            "||dr-komodo.example.com^$important,dnsrewrite=192.168.1.20",
+            "@@||dr-dashboard.example.com^$dnsrewrite=100.64.0.1",
+            "@@||dr-dashboard.example.com^$dnsrewrite=192.168.1.10",
+            "@@||dr-komodo.example.com^$dnsrewrite=100.64.0.1",
+            "@@||dr-komodo.example.com^$dnsrewrite=192.168.1.10",
+        ]
+        self.assertEqual(snapshot.added, expected_added)
+        self.assertEqual(snapshot.excluded, ["100.64.0.1", "192.168.1.10"])
+        self.assertEqual(fake.rules[: len(expected_added)], expected_added)
+        self.assertEqual(fake.rules[len(expected_added) :], original)
+        # Re-running is idempotent and keeps the exact same rule set.
+        client.add_shadow_rewrites(
+            hosts,
+            target_ip="192.168.1.20",
+            excluded_rewrite_ips=["192.168.1.10", "100.64.0.1"],
+        )
+        self.assertEqual(len(fake.rules), len(original) + len(expected_added))
+        removed = client.remove_shadow_rewrites(
+            hosts,
+            target_ip="192.168.1.20",
+            excluded_rewrite_ips=["192.168.1.10", "100.64.0.1"],
+        )
+        self.assertEqual(len(removed), len(expected_added))
         self.assertEqual(fake.rules, original)
-        client.verify_no_shadow_rewrites(hosts, target_ip="192.168.1.20")
+        client.verify_no_shadow_rewrites(
+            hosts,
+            target_ip="192.168.1.20",
+            excluded_rewrite_ips=["192.168.1.10", "100.64.0.1"],
+        )
 
 
 class EnvOverrideTests(unittest.TestCase):
@@ -514,10 +534,13 @@ class ShadowPlanTests(unittest.TestCase):
             )
             names = [step["name"] for step in result.steps]
             self.assertIn("apply-shadow-npm", names)
+            self.assertIn("sync-shadow-npm-configs", names)
             self.assertIn("apply-shadow-env", names)
             self.assertIn("recreate-shadow-appflowy", names)
             self.assertIn("add-shadow-adguard", names)
             self.assertIn("verify-shadow-dns", names)
+            self.assertIn("verify-shadow-https", names)
+            self.assertNotIn("restart-target-npm", names)
             self.assertLess(names.index("source-docker"), names.index("apply-shadow-npm"))
             self.assertLess(
                 names.index("target-no-tailscale"), names.index("apply-shadow-npm")
@@ -554,6 +577,7 @@ class ShadowPlanTests(unittest.TestCase):
             self.assertIn("remove-shadow-adguard", names)
             self.assertIn("verify-shadow-adguard-removed", names)
             self.assertIn("remove-shadow-npm", names)
+            self.assertIn("sync-shadow-npm-configs", names)
             self.assertIn("destroy-target-vm", names)
             self.assertIn("start-media-service", names)
             self.assertIn("source-docker", names)
@@ -567,6 +591,71 @@ class ShadowPlanTests(unittest.TestCase):
             )
             self.assertFalse(any("stop-source" in name for name in names))
             self.assertFalse(any("router" in name for name in names))
+
+
+    def test_npm_sync_script_generates_configs_and_reloads(self):
+        self.assertIn("internalNginx.generateConfig", NPM_SYNC_CONFIG_SCRIPT)
+        self.assertIn("internalNginx.reload", NPM_SYNC_CONFIG_SCRIPT)
+        self.assertIn("unlinkSync", NPM_SYNC_CONFIG_SCRIPT)
+        self.assertIn("ProxyHost", NPM_SYNC_CONFIG_SCRIPT)
+
+    def test_https_smoke_fails_missing_nginx_or_mandatory_404(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "node.yml"
+            profile.write_text(PROFILE)
+            manager = ShadowManager(
+                kind="shadow_start",
+                node="node-primary",
+                profile="drill-core",
+                target="crimson-kvm",
+                drill_id="dr-test",
+                profile_path=str(profile),
+                report_dir=tmp,
+                dry_run=True,
+            )
+
+            class FakeTarget:
+                def __init__(self, codes):
+                    self.codes = codes
+
+                def run(self, argv, timeout=120):
+                    resolve = argv[argv.index("--resolve") + 1]
+                    host = resolve.split(":443:", 1)[0]
+                    code = self.codes.get(host, "200")
+                    return subprocess.CompletedProcess(
+                        argv,
+                        0 if code != "000" else 28,
+                        code,
+                        "",
+                    )
+
+            manager.target_runner = FakeTarget(
+                {
+                    "dr-dashboard.example.com": "200",
+                    "dr-appflowy.example.com": "302",
+                    # komodo is optional in PROFILE: an app-level 404 is fine.
+                    "dr-komodo.example.com": "404",
+                }
+            )
+            manager._shadow_https_smoke()
+            manager.target_runner = FakeTarget(
+                {
+                    "dr-dashboard.example.com": "404",
+                    "dr-appflowy.example.com": "302",
+                    "dr-komodo.example.com": "200",
+                }
+            )
+            with self.assertRaises(Exception):
+                manager._shadow_https_smoke()
+            manager.target_runner = FakeTarget(
+                {
+                    "dr-dashboard.example.com": "200",
+                    "dr-appflowy.example.com": "000",
+                    "dr-komodo.example.com": "404",
+                }
+            )
+            with self.assertRaises(Exception):
+                manager._shadow_https_smoke()
 
 
 class ShadowServiceTests(unittest.TestCase):
@@ -738,6 +827,15 @@ class ShadowServiceTests(unittest.TestCase):
         )
         failed = self._claim_and_finish("shadow_cleanup", status="failed")
         self.assertEqual(failed["status"], "FAILED_SAFE")
+
+    def test_executor_parses_pretty_json_with_trailing_nested_object(self):
+        payload = {
+            "status": "shadow_ready",
+            "services": [{"name": "dashboard", "mandatory": True}],
+            "steps": [{"name": "shadow-ready", "payload": {}}],
+        }
+        text = "log line\n" + json.dumps(payload, indent=2) + "\n"
+        self.assertEqual(_parse_result(text), payload)
 
     def test_executor_maps_shadow_actions(self):
         for action, expected in (

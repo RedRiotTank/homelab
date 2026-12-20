@@ -383,13 +383,16 @@ Los alias legacy `/dr_*` siguen disponibles.
 `stage` (`STAGED`) puede seguir dos caminos independientes:
 
 - **Shadow DR** (`/dr shadow <id> SHADOW`): publica aliases
-  `dr-<service>.<zone>` en el NPM del target, añade rewrites DNS temporales en
-  el AdGuard estable, ajusta solo URLs públicas `dr-*` en `.env` del target si
-  el perfil lo indica y abre la validación humana. **No para RedServer, no
-  arranca Tailscale en el target y no toca router/DNAT.** Al hacer pass, fail,
-  abort o expirar la ventana se ejecuta `shadow_cleanup`: retira los rewrites
-  DNS, elimina los aliases NPM, restaura los `.env`, destruye la VM y
-  restaura los servicios del hipervisor. RedServer permanece online.
+  `dr-<service>.<zone>` en el NPM del target, regenera sus `.conf` de Nginx y
+  recarga OpenResty, añade rewrites DNS temporales en el AdGuard estable con
+  reglas de excepción para que `dr-*` resuelva solo a la IP del target, ajusta
+  solo URLs públicas `dr-*` en `.env` del target si el perfil lo indica y
+  ejecuta un smoke check de DNS exacto y `curl -kI https://...` antes de abrir
+  la validación humana. **No para RedServer, no arranca Tailscale en el target
+  y no toca router/DNAT.** Al hacer pass, fail, abort o expirar la ventana se
+  ejecuta `shadow_cleanup`: retira los rewrites y excepciones DNS, elimina los
+  aliases y `.conf` NPM, restaura los `.env`, destruye la VM y restaura los
+  servicios del hipervisor. RedServer permanece online.
 - **Cutover completo** (`/dr cutover <id> CUTOVER`): flujo existente con
   freeze del origen, DNAT manual y rollback fail-safe.
 

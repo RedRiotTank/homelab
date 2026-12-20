@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shlex
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -94,6 +95,7 @@ class ShadowRuleSnapshot:
     hosts: list[str]
     target_ip: str
     fetched_at: str
+    excluded: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -102,6 +104,7 @@ class ShadowRuleSnapshot:
             "hosts": self.hosts,
             "target_ip": self.target_ip,
             "fetched_at": self.fetched_at,
+            "excluded": self.excluded,
         }
 
     @classmethod
@@ -112,6 +115,7 @@ class ShadowRuleSnapshot:
             hosts=list(data.get("hosts") or []),
             target_ip=str(data.get("target_ip") or ""),
             fetched_at=str(data.get("fetched_at") or ""),
+            excluded=list(data.get("excluded") or []),
         )
 
 
@@ -430,28 +434,62 @@ class AdGuardClient:
     def _shadow_rule(host: str, target_ip: str) -> str:
         return f"||{host}^$important,dnsrewrite={target_ip}"
 
+    @staticmethod
+    def _shadow_exception_rule(host: str, source_ip: str) -> str:
+        return f"@@||{host}^$dnsrewrite={source_ip}"
+
+    @staticmethod
+    def _rewrite_ips(rules: list[str], target_ip: str) -> list[str]:
+        ips: set[str] = set()
+        for rule in rules:
+            for match in re.finditer(r"dnsrewrite=([0-9.]+)", rule):
+                if match.group(1) != target_ip:
+                    ips.add(match.group(1))
+        return sorted(ips)
+
     @classmethod
-    def _is_shadow_rule(
-        cls, rule: str, hosts: set[str], target_ip: str
+    def _is_shadow_family_rule(
+        cls,
+        rule: str,
+        hosts: set[str],
+        target_ip: str,
+        excluded_ips: set[str],
     ) -> bool:
-        if f"dnsrewrite={target_ip}" not in rule:
-            return False
-        return any(
+        if f"dnsrewrite={target_ip}" in rule and any(
             rule.startswith(f"||{host}^") or rule.startswith(f"|{host}^")
             for host in hosts
-        )
+        ):
+            return True
+        if any(
+            rule.startswith(f"@@||{host}^") and f"dnsrewrite={ip}" in rule
+            for host in hosts
+            for ip in excluded_ips
+        ):
+            return True
+        return False
+
+    def _clear_cache(self) -> None:
+        try:
+            self._request("POST", "/control/cache_clear", {})
+        except Exception:
+            # Older AdGuard Home versions may not expose cache_clear.  The
+            # subsequent explicit DNS verification still checks the answer.
+            pass
 
     def add_shadow_rewrites(
         self,
         hostnames: list[str],
         *,
         target_ip: str,
+        excluded_rewrite_ips: list[str] | None = None,
     ) -> ShadowRuleSnapshot:
-        """Prepend exact dr-* rewrites without touching existing rules.
+        """Prepend dr-* rewrites plus exception rules for broader wildcards.
 
-        Shadow rules are placed at the top of ``user_rules`` so the specific
-        dr-* alias wins over the broader wildcard LAN rule while the target is
-        being validated.  Re-running is idempotent.
+        AdGuard Home sums all matching ``dnsrewrite`` rules, so the production
+        wildcard rule (``||<zone>^`` -> source IP) would otherwise return both
+        the source and target A records.  For each shadow host we add
+        ``@@||<host>^$dnsrewrite=<source_ip>`` exceptions for every broader
+        rewrite IP, leaving the target rewrite as the only answer.
         """
         hosts = [
             str(item).strip().lower().rstrip(".")
@@ -463,19 +501,39 @@ class AdGuardClient:
         if not target_ip:
             raise AdGuardError("shadow target IP is required")
         rules = self.list_rules()
+        if excluded_rewrite_ips is None:
+            excluded = self._rewrite_ips(rules, target_ip)
+        else:
+            excluded = sorted(
+                {
+                    str(item).strip()
+                    for item in excluded_rewrite_ips
+                    if str(item).strip() and str(item).strip() != target_ip
+                }
+            )
         added = [self._shadow_rule(host, target_ip) for host in hosts]
+        added += [
+            self._shadow_exception_rule(host, source_ip)
+            for host in hosts
+            for source_ip in excluded
+        ]
         host_set = set(hosts)
+        excluded_set = set(excluded)
         kept = [
             rule
             for rule in rules
-            if not self._is_shadow_rule(rule, host_set, target_ip)
+            if not self._is_shadow_family_rule(
+                rule, host_set, target_ip, excluded_set
+            )
         ]
         updated = added + kept
         self._set_rules(updated)
+        self._clear_cache()
         current = self.list_rules()
         if current != updated:
             try:
                 self._set_rules(rules)
+                self._clear_cache()
             except Exception:
                 pass
             raise AdGuardError("AdGuard shadow rules did not match after update")
@@ -485,6 +543,7 @@ class AdGuardClient:
             hosts=hosts,
             target_ip=target_ip,
             fetched_at=datetime.now(timezone.utc).isoformat(),
+            excluded=excluded,
         )
 
     def remove_shadow_rewrites(
@@ -492,8 +551,9 @@ class AdGuardClient:
         hostnames: list[str],
         *,
         target_ip: str,
+        excluded_rewrite_ips: list[str] | None = None,
     ) -> list[str]:
-        """Remove only the shadow rewrite rules, preserving all other rules."""
+        """Remove only the shadow rewrite and exception rules."""
         hosts = {
             str(item).strip().lower().rstrip(".")
             for item in hostnames
@@ -502,19 +562,30 @@ class AdGuardClient:
         if not hosts:
             return []
         rules = self.list_rules()
+        if excluded_rewrite_ips is None:
+            excluded = set(self._rewrite_ips(rules, target_ip))
+        else:
+            excluded = {
+                str(item).strip()
+                for item in excluded_rewrite_ips
+                if str(item).strip() and str(item).strip() != target_ip
+            }
         removed = [
             rule
             for rule in rules
-            if self._is_shadow_rule(rule, hosts, target_ip)
+            if self._is_shadow_family_rule(rule, hosts, target_ip, excluded)
         ]
         if not removed:
             return []
-        kept = [rule for rule in rules if rule not in set(removed)]
+        removed_set = set(removed)
+        kept = [rule for rule in rules if rule not in removed_set]
         self._set_rules(kept)
+        self._clear_cache()
         current = self.list_rules()
         if current != kept:
             try:
                 self._set_rules(rules)
+                self._clear_cache()
             except Exception:
                 pass
             raise AdGuardError("AdGuard shadow rollback did not restore rules")
@@ -525,16 +596,26 @@ class AdGuardClient:
         hostnames: list[str],
         *,
         target_ip: str,
+        excluded_rewrite_ips: list[str] | None = None,
     ) -> None:
         hosts = {
             str(item).strip().lower().rstrip(".")
             for item in hostnames
             if str(item).strip()
         }
+        rules = self.list_rules()
+        if excluded_rewrite_ips is None:
+            excluded = set(self._rewrite_ips(rules, target_ip))
+        else:
+            excluded = {
+                str(item).strip()
+                for item in excluded_rewrite_ips
+                if str(item).strip() and str(item).strip() != target_ip
+            }
         leftovers = [
             rule
-            for rule in self.list_rules()
-            if self._is_shadow_rule(rule, hosts, target_ip)
+            for rule in rules
+            if self._is_shadow_family_rule(rule, hosts, target_ip, excluded)
         ]
         if leftovers:
             raise AdGuardError(
