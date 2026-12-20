@@ -26,7 +26,7 @@ edge-node
 └── dr-bot
     ├── mismo token/chat que el bot actual
     ├── comandos existentes (/alerts, /containers, ...)
-    ├── comandos DR (/dr_status, /dr_plan, ...)
+    ├── comandos DR (/dr status, /dr plan, ...)
     └── único proceso con getUpdates
 ```
 
@@ -185,9 +185,10 @@ Comandos existentes:
 Comandos DR:
 
 ```text
-/dr_status
-/dr_plan <node> [profile] [target]
-/dr_approve <id> <node>
+/dr
+/dr status
+/dr plan [node] [profile] [target]
+/dr approve <id> <node>
 /dr_complete <id> <node> pass|fail
 /dr_cancel <id>
 /dr_snooze [days]
@@ -196,8 +197,8 @@ Comandos DR:
 
 Notas:
 
-- `/dr_plan` solo crea un plan en `AWAITING_APPROVAL`; no ejecuta nada.
-- `/dr_approve` exige el nombre exacto del nodo y solo cambia el estado a
+- `/dr plan` solo crea un plan en `AWAITING_APPROVAL`; no ejecuta nada.
+- `/dr approve` exige el nombre exacto del nodo y solo cambia el estado a
   `APPROVED`.
 - `/dr_complete ... pass` es un registro manual para probar el contador; no
   ejecuta una recuperación.
@@ -304,7 +305,7 @@ Los tests verifican, entre otras cosas:
 | `bot disabled` | Sin token/chat en el YAML cifrado | Revisar `TELEGRAM_CONFIG_FILE` y `DR_AGE_IDENTITY_FILE`. |
 | `401` en API | Falta Bearer token | Usar `Authorization: Bearer $API_TOKEN`. |
 | `age could not decrypt` | Identidad age incorrecta | Verificar `/opt/dr/secrets/age.key`. |
-| No hay recordatorios | Estado `idle` o `snoozed` | `/dr_status`; revisar fechas. |
+| No hay recordatorios | Estado `idle` o `snoozed` | `/dr status`; revisar fechas. |
 | Prometheus no scrapea | `DR_BIND_IP` no es `100.64.0.11` | Revisar `/opt/dr/controller.env` y `docker compose --env-file /opt/dr/controller.env ps`. |
 | Comandos `/alerts` fallan | primary-node o Tailscale caídos | Es esperado durante el drill; los comandos DR siguen. |
 
@@ -351,25 +352,48 @@ python3 dr/controller/drctl stage \
 
 ## Fase 3 — cutover, validación y rollback
 
-Estados nuevos: `STAGING`, `STAGED`, `CUTTING_OVER`, `AWAITING_ROUTER`,
-`VERIFYING_INGRESS`, `AWAITING_VALIDATION`, `ROLLING_BACK`,
+Estados nuevos: `STAGING`, `STAGED`, `SHADOW_STARTING`,
+`AWAITING_SHADOW_VALIDATION`, `SHADOW_CLEANING`, `CUTTING_OVER`,
+`AWAITING_ROUTER`, `VERIFYING_INGRESS`, `AWAITING_VALIDATION`, `ROLLING_BACK`,
 `AWAITING_ROUTER_BACK`, `VERIFYING_SOURCE`, `FAILED_SAFE`, `RECOVERING`,
 `RECOVERED`.
 
-Flujo Telegram:
+Flujo Telegram unificado:
 
 ```text
-/dr_plan <node> [profile] [target]
-/dr_approve <id> <node>        # ejecuta stage --keep de verdad
-/dr_cutover <id> CUTOVER       # segunda confirmación
-/dr_router <id> TARGET|SOURCE  # confirmación manual del DNAT
-/dr_check <id> <servicio> pass|fail [nota]
-/dr_pass <id> PASS
-/dr_fail <id> motivo
-/dr_abort <id>
-/dr_recover <id> RECOVER motivo
-/dr_logs <id>
+/dr                              # ayuda + botones
+/dr status
+/dr plan [node] [profile] [target]
+/dr approve <id> <node>          # ejecuta stage --keep de verdad
+/dr shadow <id> SHADOW           # Shadow DR: validación en paralelo
+/dr cutover <id> CUTOVER         # corte completo (segunda confirmación)
+/dr router <id> TARGET|SOURCE    # confirmación manual del DNAT
+/dr check <id> <servicio> [pass|fail] [nota]
+/dr pass <id> PASS
+/dr fail <id> FAIL [motivo]
+/dr abort <id>
+/dr recover <id> RECOVER [motivo]
+/dr logs <id>
 ```
+
+Los alias legacy `/dr_*` siguen disponibles.
+
+### Shadow DR
+
+`stage` (`STAGED`) puede seguir dos caminos independientes:
+
+- **Shadow DR** (`/dr shadow <id> SHADOW`): publica aliases
+  `dr-<service>.<zone>` en el NPM del target, añade rewrites DNS temporales en
+  el AdGuard estable, ajusta solo URLs públicas `dr-*` en `.env` del target si
+  el perfil lo indica y abre la validación humana. **No para RedServer, no
+  arranca Tailscale en el target y no toca router/DNAT.** Al hacer pass, fail,
+  abort o expirar la ventana se ejecuta `shadow_cleanup`: retira los rewrites
+  DNS, elimina los aliases NPM, restaura los `.env`, destruye la VM y
+  restaura los servicios del hipervisor. RedServer permanece online.
+- **Cutover completo** (`/dr cutover <id> CUTOVER`): flujo existente con
+  freeze del origen, DNAT manual y rollback fail-safe.
+
+`drctl` añade `shadow-start` y `shadow-cleanup` con `--dry-run`.
 
 Endpoints internos del ejecutor:
 

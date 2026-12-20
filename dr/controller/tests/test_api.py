@@ -188,6 +188,74 @@ class ApiTests(unittest.TestCase):
         done = finish("start_source", {"source_healthy": True})
         self.assertEqual(done["status"], "COMPLETED")
 
+    def test_shadow_api_flow_stays_separate_from_cutover(self):
+        _, payload = self.request(
+            "POST",
+            "/api/v1/drills",
+            {"node": "node-primary", "requested_by": OPERATOR},
+        )
+        drill_id = payload["drill"]["id"]
+        self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/approve",
+            {"user_id": OPERATOR, "confirm": "node-primary"},
+        )
+        executor = "api-shadow-exec"
+
+        def finish(action, result=None, status="ok"):
+            _, claim = self.request(
+                "POST", "/api/v1/executor/claim", {"executor_id": executor}
+            )
+            job = claim["job"]
+            self.assertEqual(job["action"], action)
+            _, finished = self.request(
+                "POST",
+                f"/api/v1/executor/jobs/{job['id']}/finish",
+                {
+                    "executor_id": executor,
+                    "status": status,
+                    "result": result or {},
+                },
+            )
+            return finished["drill"]
+
+        self.assertEqual(finish("stage")["status"], "STAGED")
+        status, _ = self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/shadow",
+            {"user_id": OPERATOR, "confirm": "CUTOVER"},
+        )
+        self.assertEqual(status, 422)
+        status, payload = self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/shadow",
+            {"user_id": OPERATOR, "confirm": "SHADOW"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["drill"]["status"], "SHADOW_STARTING")
+        services = [
+            {"name": "appflowy", "display": "AppFlowy", "mandatory": True}
+        ]
+        waiting = finish(
+            "shadow_start",
+            {"services": services, "target_ip": "10.0.0.50"},
+        )
+        self.assertEqual(waiting["status"], "AWAITING_SHADOW_VALIDATION")
+        self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/check",
+            {"user_id": OPERATOR, "service": "appflowy", "result": "pass"},
+        )
+        cleaning = self.request(
+            "POST",
+            f"/api/v1/drills/{drill_id}/pass",
+            {"user_id": OPERATOR, "confirm": "PASS"},
+        )
+        self.assertEqual(cleaning[1]["drill"]["status"], "SHADOW_CLEANING")
+        done = finish("shadow_cleanup", {"source_healthy": True})
+        self.assertEqual(done["status"], "COMPLETED")
+        self.assertEqual(done["result"], "pass")
+
     def test_unauthorized_approval_is_rejected(self):
         _, payload = self.request(
             "POST",

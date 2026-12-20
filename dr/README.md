@@ -104,5 +104,7 @@ Notas operativas del staging:
 - `controller/dr_controller/cutover.py`: planificador/ejecutor de freeze,
   activación, DNS, espera de router y rollback fail-safe.
 - Los overrides `docker-compose.dr.yml` bloquean side effects en el target.
+- Shadow DR (`shadow-start` / `shadow-cleanup`): validación en paralelo con
+  aliases `dr-*`, DNS temporal y limpieza sin detener el origen.
 - `--dry-run` está disponible para `cutover`, `rollback`, `start-source`,
-  `verify-ingress` y `recover`.
+  `verify-ingress`, `recover`, `shadow-start` y `shadow-cleanup`.

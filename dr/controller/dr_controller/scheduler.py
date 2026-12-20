@@ -93,7 +93,7 @@ class Scheduler:
                     f"🟠 <b>DR drill due in {days} day(s)</b>\n"
                     f"Next due: {status['next_due_at_display']}\n\n"
                     "No drill starts automatically. Use "
-                    f"<code>/dr_plan {status['config']['default_node']}</code> "
+                    f"<code>/dr plan {status['config']['default_node']}</code> "
                     "when you want to prepare one."
                 ),
             )
@@ -106,7 +106,7 @@ class Scheduler:
                     "🔴 <b>DR drill is due today</b>\n"
                     f"Next due: {status['next_due_at_display']}\n\n"
                     "No drill starts automatically. Use "
-                    f"<code>/dr_plan {status['config']['default_node']}</code>."
+                    f"<code>/dr plan {status['config']['default_node']}</code>."
                 ),
             )
         elif days < 0:
@@ -119,7 +119,7 @@ class Scheduler:
                     f"🔴 <b>DR drill overdue by {abs(days)} day(s)</b>\n"
                     f"Was due: {status['next_due_at_display']}\n\n"
                     "No drill starts automatically. Use "
-                    f"<code>/dr_plan {status['config']['default_node']}</code> "
+                    f"<code>/dr plan {status['config']['default_node']}</code> "
                     "to prepare one."
                 ),
             )

@@ -88,6 +88,34 @@ print(json.dumps({"answers": answers}))
 
 
 @dataclass
+class ShadowRuleSnapshot:
+    before: list[str]
+    added: list[str]
+    hosts: list[str]
+    target_ip: str
+    fetched_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "before": self.before,
+            "added": self.added,
+            "hosts": self.hosts,
+            "target_ip": self.target_ip,
+            "fetched_at": self.fetched_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ShadowRuleSnapshot":
+        return cls(
+            before=list(data.get("before") or []),
+            added=list(data.get("added") or []),
+            hosts=list(data.get("hosts") or []),
+            target_ip=str(data.get("target_ip") or ""),
+            fetched_at=str(data.get("fetched_at") or ""),
+        )
+
+
+@dataclass
 class AdGuardSnapshot:
     rules: list[str]
     index: int
@@ -394,6 +422,124 @@ class AdGuardClient:
         current = self.list_rules()
         if current != snapshot.rules:
             raise AdGuardError("AdGuard rollback did not restore the exact rules")
+
+    # ------------------------------------------------------------------
+    # Shadow DR DNS rewrites (dr-* aliases)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _shadow_rule(host: str, target_ip: str) -> str:
+        return f"||{host}^$important,dnsrewrite={target_ip}"
+
+    @classmethod
+    def _is_shadow_rule(
+        cls, rule: str, hosts: set[str], target_ip: str
+    ) -> bool:
+        if f"dnsrewrite={target_ip}" not in rule:
+            return False
+        return any(
+            rule.startswith(f"||{host}^") or rule.startswith(f"|{host}^")
+            for host in hosts
+        )
+
+    def add_shadow_rewrites(
+        self,
+        hostnames: list[str],
+        *,
+        target_ip: str,
+    ) -> ShadowRuleSnapshot:
+        """Prepend exact dr-* rewrites without touching existing rules.
+
+        Shadow rules are placed at the top of ``user_rules`` so the specific
+        dr-* alias wins over the broader wildcard LAN rule while the target is
+        being validated.  Re-running is idempotent.
+        """
+        hosts = [
+            str(item).strip().lower().rstrip(".")
+            for item in hostnames
+            if str(item).strip()
+        ]
+        if not hosts:
+            raise AdGuardError("shadow hostnames cannot be empty")
+        if not target_ip:
+            raise AdGuardError("shadow target IP is required")
+        rules = self.list_rules()
+        added = [self._shadow_rule(host, target_ip) for host in hosts]
+        host_set = set(hosts)
+        kept = [
+            rule
+            for rule in rules
+            if not self._is_shadow_rule(rule, host_set, target_ip)
+        ]
+        updated = added + kept
+        self._set_rules(updated)
+        current = self.list_rules()
+        if current != updated:
+            try:
+                self._set_rules(rules)
+            except Exception:
+                pass
+            raise AdGuardError("AdGuard shadow rules did not match after update")
+        return ShadowRuleSnapshot(
+            before=rules,
+            added=added,
+            hosts=hosts,
+            target_ip=target_ip,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def remove_shadow_rewrites(
+        self,
+        hostnames: list[str],
+        *,
+        target_ip: str,
+    ) -> list[str]:
+        """Remove only the shadow rewrite rules, preserving all other rules."""
+        hosts = {
+            str(item).strip().lower().rstrip(".")
+            for item in hostnames
+            if str(item).strip()
+        }
+        if not hosts:
+            return []
+        rules = self.list_rules()
+        removed = [
+            rule
+            for rule in rules
+            if self._is_shadow_rule(rule, hosts, target_ip)
+        ]
+        if not removed:
+            return []
+        kept = [rule for rule in rules if rule not in set(removed)]
+        self._set_rules(kept)
+        current = self.list_rules()
+        if current != kept:
+            try:
+                self._set_rules(rules)
+            except Exception:
+                pass
+            raise AdGuardError("AdGuard shadow rollback did not restore rules")
+        return removed
+
+    def verify_no_shadow_rewrites(
+        self,
+        hostnames: list[str],
+        *,
+        target_ip: str,
+    ) -> None:
+        hosts = {
+            str(item).strip().lower().rstrip(".")
+            for item in hostnames
+            if str(item).strip()
+        }
+        leftovers = [
+            rule
+            for rule in self.list_rules()
+            if self._is_shadow_rule(rule, hosts, target_ip)
+        ]
+        if leftovers:
+            raise AdGuardError(
+                "shadow AdGuard rules still present: " + ", ".join(leftovers)
+            )
 
     def resolve(self, name: str) -> list[str]:
         response = self._dns_transport({"name": name, "server": self.dns_server})

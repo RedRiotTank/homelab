@@ -471,6 +471,117 @@ class DrService:
         )
         return updated
 
+    def start_shadow(
+        self,
+        drill_id: str,
+        *,
+        user_id: int,
+        confirm: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Start Shadow DR validation from a staged target.
+
+        This is deliberately separate from cutover: source services are never
+        frozen, target Tailscale is never started and the router is untouched.
+        """
+        now = now or datetime.now(self.config.tz)
+        operator = self._authorize(user_id)
+        drill = self._get_drill(drill_id)
+        if drill["status"] != "STAGED":
+            raise ConflictError(f"drill {drill_id} is {drill['status']}, not STAGED")
+        if str(confirm or "").strip().upper() != "SHADOW":
+            raise ValidationError("confirmation must be the literal SHADOW")
+        staged_at = _parse_iso(str(drill.get("staged_at") or ""), self.config.tz)
+        if staged_at is None:
+            raise ConflictError("staged_at is missing; stage the drill again")
+        age_hours = (now - staged_at).total_seconds() / 3600
+        if age_hours > self.config.stage_max_age_hours:
+            raise ConflictError(
+                f"staging is {age_hours:.1f}h old; maximum is "
+                f"{self.config.stage_max_age_hours}h"
+            )
+        if self.db.queued_job_count():
+            raise ConflictError("another job is already queued")
+        metadata = self._metadata(drill)
+        metadata.update(
+            {
+                "mode": "shadow",
+                "shadow_requested_at": now.isoformat(),
+            }
+        )
+        updated = self._transition(
+            drill_id,
+            "SHADOW_STARTING",
+            now,
+            metadata=json.dumps(metadata, sort_keys=True),
+        )
+        payload = self._job_payload(drill)
+        payload["mode"] = "shadow"
+        self._queue_job(drill_id, "shadow_start", payload, now)
+        self.db.log_event(
+            drill_id=drill_id,
+            kind="shadow_requested",
+            message=(
+                "Shadow DR requested with typed confirmation; source stays "
+                "online, target Tailscale stays off and router is untouched."
+            ),
+            now=now,
+            actor=operator,
+        )
+        self._notify(
+            f"🧪 <b>Shadow DR iniciado</b>\n"
+            f"Drill: <code>{drill_id}</code>\n"
+            "RedServer sigue online; sin Tailscale en target y sin tocar router/DNAT. "
+            "Se publicarán alias <code>dr-*</code> y DNS temporal."
+        )
+        return updated  # type: ignore[return-value]
+
+    def _start_shadow_cleanup(
+        self,
+        drill: dict[str, Any],
+        *,
+        result: str,
+        reason: str,
+        now: datetime,
+        actor: int | None = None,
+    ) -> dict[str, Any]:
+        drill_id = drill["id"]
+        if drill["status"] not in (
+            "SHADOW_STARTING",
+            "AWAITING_SHADOW_VALIDATION",
+        ):
+            raise ConflictError(
+                f"drill {drill_id} is {drill['status']} and cannot clean up shadow"
+            )
+        metadata = self._metadata(drill)
+        metadata.update({"mode": "shadow", "shadow_result": result})
+        updated = self._transition(
+            drill_id,
+            "SHADOW_CLEANING",
+            now,
+            result=result,
+            reason=reason[:500],
+            rollback_at=now.isoformat(),
+            metadata=json.dumps(metadata, sort_keys=True),
+        )
+        payload = self._job_payload(drill)
+        payload["mode"] = "shadow"
+        self._queue_job(drill_id, "shadow_cleanup", payload, now)
+        self.db.log_event(
+            drill_id=drill_id,
+            kind="shadow_cleanup_requested",
+            message=f"Shadow cleanup requested ({result}): {reason or 'no reason'}",
+            now=now,
+            actor=actor,
+        )
+        self._notify(
+            f"🧹 <b>Shadow cleanup iniciado</b>\n"
+            f"Drill: <code>{drill_id}</code>\n"
+            f"Resultado: <b>{result}</b>\n"
+            "Se retiran los DNS dr-* y alias NPM; RedServer permanece online."
+        )
+        return updated  # type: ignore[return-value]
+
     def router_confirm(
         self,
         drill_id: str,
@@ -521,7 +632,10 @@ class DrService:
         now = now or datetime.now(self.config.tz)
         operator = self._authorize(user_id)
         drill = self._get_drill(drill_id)
-        if drill["status"] != "AWAITING_VALIDATION":
+        if drill["status"] not in (
+            "AWAITING_VALIDATION",
+            "AWAITING_SHADOW_VALIDATION",
+        ):
             raise ConflictError("drill is not awaiting validation")
         service = str(service or "").strip()
         result = str(result or "").strip().lower()
@@ -616,7 +730,10 @@ class DrService:
         if str(confirm or "").strip().upper() != "PASS":
             raise ValidationError("confirmation must be the literal PASS")
         drill = self._get_drill(drill_id)
-        if drill["status"] != "AWAITING_VALIDATION":
+        if drill["status"] not in (
+            "AWAITING_VALIDATION",
+            "AWAITING_SHADOW_VALIDATION",
+        ):
             raise ConflictError("drill is not awaiting validation")
         services = [
             item
@@ -632,6 +749,14 @@ class DrService:
         if missing:
             raise ValidationError(
                 "mandatory checks not passed: " + ", ".join(missing)
+            )
+        if drill["status"] == "AWAITING_SHADOW_VALIDATION":
+            return self._start_shadow_cleanup(
+                drill,
+                result="pass",
+                reason="shadow validation passed",
+                now=now,
+                actor=operator,
             )
         return self._start_rollback(
             drill,
@@ -652,6 +777,14 @@ class DrService:
         now = now or datetime.now(self.config.tz)
         operator = self._authorize(user_id)
         drill = self._get_drill(drill_id)
+        if drill["status"] == "AWAITING_SHADOW_VALIDATION":
+            return self._start_shadow_cleanup(
+                drill,
+                result="fail",
+                reason=reason or "shadow validation failed",
+                now=now,
+                actor=operator,
+            )
         return self._start_rollback(
             drill,
             result="fail",
@@ -671,6 +804,14 @@ class DrService:
         now = now or datetime.now(self.config.tz)
         operator = self._authorize(user_id)
         drill = self._get_drill(drill_id)
+        if drill["status"] == "AWAITING_SHADOW_VALIDATION":
+            return self._start_shadow_cleanup(
+                drill,
+                result="abort",
+                reason=reason or "operator abort",
+                now=now,
+                actor=operator,
+            )
         return self._start_rollback(
             drill,
             result="abort",
@@ -761,7 +902,13 @@ class DrService:
                 now=now,
                 data={"job_id": job_id},
             )
-            if action in ("stage", "cutover", "rollback"):
+            if action in (
+                "stage",
+                "cutover",
+                "rollback",
+                "shadow_start",
+                "shadow_cleanup",
+            ):
                 failed_step = ""
                 match = re.search(r"failed at ([^:\n]+):", error)
                 if match:
@@ -785,6 +932,15 @@ class DrService:
                 )
             elif action == "rollback":
                 self._transition(drill_id, "FAILED_SAFE", now, reason=error[:500])
+            elif action == "shadow_start":
+                return self._start_shadow_cleanup(
+                    drill,
+                    result="fail",
+                    reason=error or "shadow start failed",
+                    now=now,
+                )
+            elif action == "shadow_cleanup":
+                self._transition(drill_id, "FAILED_SAFE", now, reason=error[:500])
             elif action == "start_source":
                 self._transition(drill_id, "FAILED_SAFE", now, reason=error[:500])
             elif action == "recover":
@@ -798,19 +954,70 @@ class DrService:
             self._notify(
                 f"✅ <b>Staging completado</b>\nDrill: <code>{drill_id}</code>\n"
                 "Target restaurado y smoke tests OK.\n\n"
-                f"Segunda confirmación:\n<code>/dr_cutover {drill_id} CUTOVER</code>",
+                f"🧪 Shadow DR (sin parar RedServer):\n"
+                f"<code>/dr shadow {drill_id} SHADOW</code>\n\n"
+                f"✂️ Cutover completo (opcional):\n"
+                f"<code>/dr cutover {drill_id} CUTOVER</code>",
                 {
                     "inline_keyboard": [
                         [
                             {
+                                "text": "🧪 Shadow validate",
+                                "callback_data": f"dr:shadow:{drill_id}",
+                            },
+                            {
                                 "text": "✂️ Preparar cutover",
                                 "callback_data": f"dr:cutover:{drill_id}",
-                            }
+                            },
                         ]
                     ]
                 },
             )
             return updated
+        if action == "shadow_start":
+            services = result.get("services") or metadata.get("validation_services") or []
+            deadline = now + timedelta(hours=self.config.validation_window_hours)
+            updated = self._transition(
+                drill_id,
+                "AWAITING_SHADOW_VALIDATION",
+                now,
+                validation_started_at=now.isoformat(),
+            )
+            self._update_metadata(
+                drill_id,
+                mode="shadow",
+                validation_services=services,
+                validation_deadline=deadline.isoformat(),
+                shadow_hosts=result.get("hosts") or [],
+                shadow_target_ip=str(result.get("target_ip") or ""),
+                snapshot_at=result.get("snapshot_at") or "",
+            )
+            self._notify_validation(drill_id, services, deadline, shadow=True)
+            return self._get_drill(drill_id)
+        if action == "shadow_cleanup":
+            if result.get("source_healthy") is False:
+                return self._transition(
+                    drill_id,
+                    "FAILED_SAFE",
+                    now,
+                    reason="source unhealthy after shadow cleanup",
+                )
+            result_value = str(drill.get("result") or "fail")
+            fields: dict[str, Any] = {
+                "status": "COMPLETED",
+                "completed_at": now.isoformat(),
+                "source_healthy_at": now.isoformat(),
+            }
+            updated = self.db.update_drill(drill_id, **fields)
+            if result_value == "pass":
+                self.db.set_setting("last_successful_drill_at", now.isoformat())
+                self.db.set_setting("snoozed_until", "")
+            self._notify(
+                f"🏁 <b>Shadow DR completado</b>\n"
+                f"Resultado: <b>{html.escape(result_value)}</b>\n"
+                "RedServer nunca se detuvo; alias dr-* y DNS temporal retirados."
+            )
+            return updated  # type: ignore[return-value]
         if action == "cutover":
             deadline = now + timedelta(
                 minutes=self.config.router_confirm_timeout_minutes
@@ -825,7 +1032,7 @@ class DrService:
             self._notify(
                 f"🛣️ <b>Cambia el DNAT del router</b>\n"
                 f"Puertos 80/443 → target.\n"
-                f"Cuando esté hecho:\n<code>/dr_router {drill_id} TARGET</code>\n\n"
+                f"Cuando esté hecho:\n<code>/dr router {drill_id} TARGET</code>\n\n"
                 f"Timeout: {self.config.router_confirm_timeout_minutes} min → rollback automático.",
                 {
                     "inline_keyboard": [
@@ -881,7 +1088,7 @@ class DrService:
             )
             self._notify(
                 f"🛣️ <b>Devuelve el DNAT a RedServer</b>\n"
-                f"Cuando esté hecho:\n<code>/dr_router {drill_id} SOURCE</code>",
+                f"Cuando esté hecho:\n<code>/dr router {drill_id} SOURCE</code>",
                 {
                     "inline_keyboard": [
                         [
@@ -940,9 +1147,16 @@ class DrService:
         drill_id: str,
         services: list[dict[str, Any]],
         deadline: datetime,
+        *,
+        shadow: bool = False,
     ) -> None:
+        title = (
+            "🧪 <b>Validación humana Shadow DR</b>"
+            if shadow
+            else "🧪 <b>Validación humana</b>"
+        )
         lines = [
-            f"🧪 <b>Validación humana</b> · <code>{drill_id}</code>",
+            f"{title} · <code>{drill_id}</code>",
             f"Ventana hasta: <b>{_format_local(deadline, self.config.tz)}</b>",
             "",
         ]
@@ -952,9 +1166,17 @@ class DrService:
             name = str(item.get("name") or "")
             label = str(item.get("display") or name)
             mandatory = "obligatorio" if item.get("mandatory", True) else "opcional"
-            lines.append(f"• <b>{label}</b> ({name}, {mandatory})")
+            line = f"• <b>{label}</b> ({name}, {mandatory})"
+            if item.get("url"):
+                line += f" · {html.escape(str(item.get('url')))}"
+            lines.append(line)
         lines.append("")
-        lines.append("Marca cada servicio con los botones o con /dr_check.")
+        lines.append(
+            "Marca cada servicio con los botones o con "
+            f"<code>/dr check {drill_id} &lt;servicio&gt; pass|fail</code>."
+        )
+        if shadow:
+            lines.append("RedServer sigue online; no hay cambio de router.")
         self._notify(
             "\n".join(lines),
             {
@@ -1033,6 +1255,18 @@ class DrService:
                         "RedServer no se arranca y la VM se conserva."
                     )
                     events.append("router_back_timeout_failed_safe")
+        elif status == "AWAITING_SHADOW_VALIDATION":
+            deadline = _parse_iso(
+                str(metadata.get("validation_deadline") or ""), self.config.tz
+            )
+            if deadline and now >= deadline:
+                self._start_shadow_cleanup(
+                    active,
+                    result="timeout",
+                    reason="shadow validation window expired",
+                    now=now,
+                )
+                events.append("shadow_validation_timeout_cleanup")
         elif status == "AWAITING_VALIDATION":
             deadline = _parse_iso(
                 str(metadata.get("validation_deadline") or ""), self.config.tz
@@ -1236,6 +1470,9 @@ class DrService:
             "awaiting_router": "🛣️",
             "verifying_ingress": "🔎",
             "awaiting_validation": "🧪",
+            "shadow_starting": "🧪",
+            "awaiting_shadow_validation": "🧪",
+            "shadow_cleaning": "🧹",
             "rolling_back": "↩️",
             "awaiting_router_back": "🛣️",
             "verifying_source": "🔎",
@@ -1283,9 +1520,9 @@ class DrService:
             f"Target: <b>{drill['target']}</b>\n"
             f"Status: <b>{drill['status']}</b>\n\n"
             f"To approve, type:\n"
-            f"<code>/dr_approve {drill['id']} {drill['node']}</code>\n\n"
-            "<i>Approval only records state in Phase 1. It does not stage, "
-            "cut over, stop services or change DNS.</i>"
+            f"<code>/dr approve {drill['id']} {drill['node']}</code>\n\n"
+            "<i>Approval queues isolated staging. Shadow DR and full cutover "
+            "remain separate explicit steps.</i>"
         )
 
     def format_history(self, limit: int = 10) -> str:

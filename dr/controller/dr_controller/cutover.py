@@ -449,7 +449,7 @@ class CutoverManager:
             "local",
             kind="marker",
             action="waiting_router",
-            description="Cutover waits for /dr_router TARGET",
+            description="Cutover waits for /dr router TARGET",
         )
 
     def _plan_rollback(self) -> None:
@@ -481,7 +481,7 @@ class CutoverManager:
             "local",
             kind="marker",
             action="waiting_router_back",
-            description="Rollback waits for /dr_router SOURCE",
+            description="Rollback waits for /dr router SOURCE",
         )
 
     def _plan_start_source(self) -> None:

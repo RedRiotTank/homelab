@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .cutover import CutoverManager
 from .images import export_images, load_images
+from .shadow import ShadowManager
 from .stage import StageManager
 
 
@@ -84,6 +85,27 @@ def _cmd_cutover(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_shadow(args: argparse.Namespace) -> int:
+    profile_path = args.profile_file or str(
+        Path("/opt/dr/nodes") / f"{args.node}.yml"
+    )
+    manager = ShadowManager(
+        kind=args.kind,
+        node=args.node,
+        profile=args.profile,
+        target=args.target,
+        drill_id=args.drill_id or (
+            "manual-" + args.kind + "-" + str(int(time.time()))
+        ),
+        profile_path=profile_path,
+        report_dir=args.report_dir,
+        dry_run=args.dry_run,
+    )
+    result = manager.run()
+    _json(result.__dict__)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="drctl")
     parser.add_argument("--debug", action="store_true")
@@ -126,6 +148,19 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--dry-run", action="store_true")
         command.set_defaults(
             func=_cmd_cutover, kind=kind.replace("-", "_")
+        )
+    for kind in ("shadow-start", "shadow-cleanup"):
+        command = sub.add_parser(kind, help=f"Shadow DR {kind}")
+        command.add_argument("--node", required=True)
+        command.add_argument("--profile", default="drill-core")
+        command.add_argument("--target", default="crimson-kvm")
+        command.add_argument("--drill-id", default="")
+        command.add_argument("--profile-file", default="")
+        command.add_argument("--report-dir", default="/opt/dr/reports")
+        command.add_argument("--mode", default="shadow")
+        command.add_argument("--dry-run", action="store_true")
+        command.set_defaults(
+            func=_cmd_shadow, kind=kind.replace("-", "_")
         )
     return parser
 

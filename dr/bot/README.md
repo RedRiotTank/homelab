@@ -13,21 +13,29 @@ Mantiene los comandos actuales:
 - `/alerts`, `/containers`, `/backups`, `/verify`, `/silences`, `/status`,
   `/help`, `/id`.
 
-Añade los comandos de DR:
+Añade los comandos de DR unificados bajo `/dr`:
 
-- `/dr_status`
-- `/dr_plan <node> [profile] [target]`
-- `/dr_approve <id> <node>`
-- `/dr_complete <id> <node> pass|fail`
-- `/dr_cancel <id>`
-- `/dr_snooze [days]`
-- `/dr_history`
+- `/dr` — ayuda y botones
+- `/dr status`
+- `/dr plan [node] [profile] [target]`
+- `/dr approve <id> <node>`
+- `/dr logs <id>`
+- `/dr check <id> <service> [pass|fail] [nota]`
+- `/dr pass <id> PASS`
+- `/dr fail <id> FAIL`
+- `/dr shadow <id> SHADOW` — validación Shadow DR sin parar RedServer
+- `/dr cutover <id> CUTOVER` — corte completo
+- `/dr router <id> TARGET|SOURCE`
+- `/dr abort <id>`
+- `/dr recover <id> RECOVER [motivo]`
+- `/dr complete <id> <node> pass|fail`
+- `/dr cancel <id>`, `/dr snooze [days]`, `/dr history`
 
-Los comandos de DR llaman a `dr-controller` en
-`http://dr-controller:8787` (red Docker `dr_internal`) y requieren que el
-`user_id` esté en `DR_ALLOWED_USER_IDS`. La aprobación exige escribir el nombre
-del nodo. **Ningún comando de Fase 1 ejecuta stage, cutover, DNS, router o
-rollback.**
+Los alias antiguos `/dr_*` siguen aceptándose por compatibilidad. Los comandos
+de DR llaman a `dr-controller` en `http://dr-controller:8787` (red Docker
+`dr_internal`) y requieren que el `user_id` esté en `DR_ALLOWED_USER_IDS`.
+Shadow DR nunca para el origen, no arranca Tailscale en el target y no toca el
+router; el cutover completo y `recover` exigen confirmación tipada.
 
 ## Dependencias de lectura
 
@@ -146,7 +154,7 @@ Orden obligatorio:
    Si aparece `409 Conflict`, queda una instancia antigua o un `getUpdates`
    manual. Para el proceso duplicado antes de continuar.
 
-5. En Telegram, envía `/start` y `/dr_status`. El menú de comandos se actualiza
+5. En Telegram, envía `/start` y `/dr status`. El menú de comandos se actualiza
    desde `dr-bot` con `setMyCommands`.
 
 ## Variables principales
@@ -172,8 +180,9 @@ cd /path/to/homelab/dr/bot
 make test
 ```
 
-Los tests verifican que `/dr_plan` solo crea un plan, que la aprobación no se
-ejecuta en el bot y que un usuario no autorizado no llega a la API.
+Los tests verifican el parser `/dr` (y alias legacy), que `/dr plan` solo crea
+un plan, que las acciones destructivas no se ejecutan en el bot y que un usuario
+no autorizado no llega a la API.
 
 ## Notas de seguridad
 

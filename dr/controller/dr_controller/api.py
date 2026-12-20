@@ -26,7 +26,7 @@ from .service import (
 
 DRILL_ROUTE = re.compile(
     r"^/api/v1/drills/([^/]+)(?:/(approve|cancel|complete|cutover|router|"
-    r"check|pass|fail|abort|recover|rollback))?$"
+    r"check|pass|fail|abort|recover|rollback|shadow))?$"
 )
 EXECUTOR_JOB_ROUTE = re.compile(r"^/api/v1/executor/jobs/([^/]+)(?:/(event|finish))?$")
 MAX_BODY_BYTES = 64 * 1024
@@ -251,6 +251,14 @@ def _make_handler(service: DrService, config: Config, logger: logging.Logger):
                         return
                     if action == "cutover":
                         drill = service.start_cutover(
+                            drill_id,
+                            user_id=body.get("user_id"),
+                            confirm=str(body.get("confirm", "")),
+                        )
+                        self._json(HTTPStatus.OK, {"drill": drill})
+                        return
+                    if action == "shadow":
+                        drill = service.start_shadow(
                             drill_id,
                             user_id=body.get("user_id"),
                             confirm=str(body.get("confirm", "")),

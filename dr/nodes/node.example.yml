@@ -379,6 +379,33 @@ spec:
       - ddns-external
       - komodo-deploy
 
+  # Shadow DR (Fase 4): validación en paralelo sin parar el origen ni tocar
+  # Tailscale/router. Los alias dr-<service>.<zone> usan un solo prefijo para
+  # que los cubra el certificado wildcard *.<zone>.
+  shadow:
+    zone: example.com
+    prefix: dr-
+    npm_database_path: /var/lib/docker/volumes/npm_data/_data/database.sqlite
+    npm_restart_container: nginx-proxy-manager
+    hosts:
+      - name: dashboard
+        source: dashboard.example.com
+        display: Dashboard
+      - name: appflowy
+        source: workspace.example.com
+        display: AppFlowy
+      - name: komodo
+        source: komodo.example.com
+        display: Komodo
+    env_overrides:
+      - path: compose/appflowy/.env
+        values:
+          APPFLOWY_BASE_URL: https://dr-appflowy.example.com
+          APPFLOWY_WEBSOCKET_BASE_URL: wss://dr-appflowy.example.com/ws/v2
+          APPFLOWY_WEB_URL: https://dr-appflowy.example.com
+    recreate:
+      - appflowy
+
   validation:
     timeout_hours: 72
     reminder_hours: [24, 6]

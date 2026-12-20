@@ -199,7 +199,15 @@ def _command(job: dict[str, Any], repo_dir: str) -> list[str]:
         if repo:
             command += ["--repo", repo]
         return command
-    if action in ("cutover", "rollback", "start_source", "verify_ingress", "recover"):
+    if action in (
+        "cutover",
+        "rollback",
+        "start_source",
+        "verify_ingress",
+        "recover",
+        "shadow_start",
+        "shadow_cleanup",
+    ):
         command_name = action.replace("_", "-")
         command = common + [
             command_name,
