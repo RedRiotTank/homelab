@@ -647,6 +647,16 @@ class ShadowPlanTests(unittest.TestCase):
             )
             with self.assertRaises(Exception):
                 manager._shadow_https_smoke()
+            # Optional app-level failures are tolerated, but connection/TLS
+            # failures (000) are always fatal.
+            manager.target_runner = FakeTarget(
+                {
+                    "dr-dashboard.example.com": "200",
+                    "dr-appflowy.example.com": "302",
+                    "dr-komodo.example.com": "502",
+                }
+            )
+            manager._shadow_https_smoke()
             manager.target_runner = FakeTarget(
                 {
                     "dr-dashboard.example.com": "200",

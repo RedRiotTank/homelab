@@ -1090,13 +1090,9 @@ class ShadowManager:
             )
             code = (completed.stdout or "").strip()
             checks.append(f"{hostname}={code or completed.returncode}")
-            bad = (
-                completed.returncode != 0
-                or not code
-                or code == "000"
-                or code.startswith("5")
-                or (mandatory and code == "404")
-            )
+            bad = completed.returncode != 0 or not code or code == "000"
+            if mandatory and (code == "404" or code.startswith("5")):
+                bad = True
             if bad:
                 detail = (completed.stderr or completed.stdout or "").strip()[-200:]
                 failures.append(f"{hostname} -> {code or completed.returncode} {detail}")
