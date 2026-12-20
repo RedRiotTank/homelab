@@ -361,6 +361,11 @@ class ShadowManager:
             for item in (self.shadow_cfg.get("start_services") or [])
             if isinstance(item, dict)
         ]
+        self.sync_from_source = [
+            item
+            for item in (self.shadow_cfg.get("sync_from_source") or [])
+            if isinstance(item, dict)
+        ]
         self.report_id = drill_id or (
             "shadow-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         )
@@ -556,6 +561,17 @@ class ShadowManager:
             profile=profile,
         )
 
+    @staticmethod
+    def _ssh_command(ssh: SshTarget, argv: list[str]) -> str:
+        remote = " ".join(shlex.quote(str(part)) for part in argv)
+        command = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+        if ssh.identity_file:
+            command += ["-i", ssh.identity_file]
+        if ssh.known_hosts:
+            command += ["-o", f"UserKnownHostsFile={ssh.known_hosts}"]
+        command += ["-p", str(ssh.port), ssh.destination, remote]
+        return shlex.join(command)
+
     # ------------------------------------------------------------------
     # State helpers
     # ------------------------------------------------------------------
@@ -749,6 +765,17 @@ class ShadowManager:
                 argv,
                 mutating=True,
                 description=f"Start target shadow service {target_service}",
+            )
+        for entry in self.sync_from_source:
+            name = str(entry.get("name") or "assets")
+            self._add(
+                "assets",
+                f"sync-shadow-{name}",
+                "local",
+                kind="sync_source",
+                mutating=True,
+                payload=dict(entry),
+                description=f"Sync live source assets for shadow ({name})",
             )
         self._add(
             "dns",
@@ -948,6 +975,29 @@ class ShadowManager:
     @staticmethod
     def _age_identity() -> str:
         return os.environ.get("DR_AGE_IDENTITY_FILE", "/opt/dr/secrets/age.key")
+
+    def _sync_from_source(self, step: ShadowStep) -> None:
+        source_command = step.payload.get("source_command") or []
+        target_command = step.payload.get("target_command") or []
+        if not source_command or not target_command:
+            raise ShadowError(
+                f"{step.name} requires source_command and target_command"
+            )
+        source_pipe = self._ssh_command(
+            self.source_ssh, [str(part) for part in source_command]
+        )
+        target_pipe = self._ssh_command(
+            self.target_ssh, [str(part) for part in target_command]
+        )
+        pipeline = f"set -o pipefail; {source_pipe} | {target_pipe}"
+        timeout = int(step.payload.get("timeout_seconds") or 1800)
+        completed = run_checked(
+            self.runner,
+            ["bash", "-lc", pipeline],
+            timeout=timeout,
+            description=step.name,
+        )
+        self._last_message = (completed.stdout or "").strip()[-400:]
 
     def _adguard_rewrite_ips(self) -> list[str]:
         ips: set[str] = set()
@@ -1293,6 +1343,8 @@ class ShadowManager:
                         self._run_npm_shadow(step)
                     elif step.kind == "env_override":
                         self._run_env_override(step)
+                    elif step.kind == "sync_source":
+                        self._sync_from_source(step)
                     elif step.kind == "health":
                         if step.action == "target_smoke":
                             self._target_smoke()

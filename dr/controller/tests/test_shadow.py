@@ -508,6 +508,11 @@ spec:
       - service: appflowy
         target_service: appflowy-worker
         profile: dr-side-effects
+    sync_from_source:
+      - name: romm-resources
+        source_command: ["docker", "exec", "romm", "tar", "-C", "/romm", "-cf", "-", "resources"]
+        target_command: ["sudo", "-n", "tar", "-C", "/opt/compose/romm", "-xf", "-"]
+        timeout_seconds: 120
 """
 
 
@@ -542,6 +547,7 @@ class ShadowPlanTests(unittest.TestCase):
             self.assertIn("apply-shadow-env", names)
             self.assertIn("recreate-shadow-appflowy", names)
             self.assertIn("start-shadow-appflowy-worker", names)
+            self.assertIn("sync-shadow-romm-resources", names)
             self.assertIn("add-shadow-adguard", names)
             self.assertIn("verify-shadow-dns", names)
             self.assertIn("verify-shadow-https", names)
@@ -606,6 +612,46 @@ class ShadowPlanTests(unittest.TestCase):
             self.assertFalse(any("stop-source" in name for name in names))
             self.assertFalse(any("router" in name for name in names))
 
+
+    def test_sync_from_source_builds_ssh_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "node.yml"
+            profile.write_text(PROFILE)
+            manager = ShadowManager(
+                kind="shadow_start",
+                node="node-primary",
+                profile="drill-core",
+                target="crimson-kvm",
+                drill_id="dr-test",
+                profile_path=str(profile),
+                report_dir=tmp,
+                dry_run=True,
+            )
+
+            class FakeRunner:
+                def __init__(self):
+                    self.calls = []
+
+                def run(self, argv, timeout=120):
+                    self.calls.append((argv, timeout))
+                    return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+            runner = FakeRunner()
+            manager.runner = runner
+            step = next(
+                item
+                for item in manager.plan()
+                if item.name == "sync-shadow-romm-resources"
+            )
+            manager._sync_from_source(step)
+            self.assertEqual(len(runner.calls), 1)
+            argv, timeout = runner.calls[0]
+            self.assertEqual(argv[:2], ["bash", "-lc"])
+            self.assertIn("docker exec romm tar", argv[2])
+            self.assertIn("|", argv[2])
+            self.assertIn("sudo -n tar", argv[2])
+            self.assertIn("set -o pipefail", argv[2])
+            self.assertEqual(timeout, 120)
 
     def test_npm_sync_script_generates_configs_and_reloads(self):
         self.assertIn("internalNginx.generateConfig", NPM_SYNC_CONFIG_SCRIPT)
