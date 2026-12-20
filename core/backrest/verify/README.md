@@ -38,6 +38,8 @@ docker run --rm --network monitoring \
 
 The normal deployment is the `backrest-verify` service in the parent Compose
 file. It is attached to the `monitoring` network and has no published ports.
+The service uses `BACKREST_VERIFY_DNS` (default `1.1.1.1`) because the host's
+default resolver may return stale addresses for remote repository endpoints.
 
 Scratch space defaults to `/var/tmp/backrest-verify` on the root filesystem, not
 to `/srv`, so the restore does not compete with the Restic repository and the

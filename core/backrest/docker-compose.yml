@@ -77,6 +77,8 @@ services:
       - "${BACKREST_VERIFY_BIND:-127.0.0.1}:9798:9798"
     cpus: 1
     mem_limit: 1g
+    dns:
+      - ${BACKREST_VERIFY_DNS:-1.1.1.1}
     environment:
       - TZ=${TZ:-UTC}
       - BACKREST_URL=http://backrest:9898

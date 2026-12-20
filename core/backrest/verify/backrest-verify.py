@@ -62,6 +62,21 @@ try:
 except ImportError:  # pragma: no cover - the image installs py3-yaml
     yaml = None
 
+if yaml is not None:
+
+    class ComposeLoader(yaml.SafeLoader):
+        """SafeLoader with support for Docker Compose merge tags."""
+
+    def _construct_compose_override(loader, node):
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        return loader.construct_scalar(node)
+
+    ComposeLoader.add_constructor("!reset", _construct_compose_override)
+    ComposeLoader.add_constructor("!override", _construct_compose_override)
+
 
 CONFIG_PATH = Path(os.environ.get("BACKREST_CONFIG", "/config/config.json"))
 STATE_DIR = Path(os.environ.get("BACKREST_VERIFY_STATE_DIR", "/verify/state"))
@@ -839,7 +854,9 @@ def validate_configuration(root: Path, checks: Checks) -> int:
         bad = []
         for path in compose_files:
             try:
-                yaml.safe_load(path.read_text(encoding="utf-8"))
+                yaml.load(
+                    path.read_text(encoding="utf-8"), Loader=ComposeLoader
+                )
             except Exception as error:
                 bad.append(f"{path.name}: {error}")
         if len(compose_files) < 5 or bad:
@@ -1085,10 +1102,15 @@ def run_drill(
                 for item in checks.items
                 if item["name"] != f"repo_check:{repo_id}"
             ]
+            output = (
+                result["stdout"]
+                if result["returncode"] == 0
+                else result["stderr"] or result["stdout"]
+            )
             checks.add(
                 f"repo_check:{repo_id}",
                 "pass" if result["returncode"] == 0 else "fail",
-                last_line(result["stdout"] or result["stderr"]),
+                last_line(output),
                 result["duration"],
             )
 
