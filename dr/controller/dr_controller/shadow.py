@@ -356,6 +356,11 @@ class ShadowManager:
             else str(item)
             for item in (self.shadow_cfg.get("recreate") or [])
         ]
+        self.start_services = [
+            item
+            for item in (self.shadow_cfg.get("start_services") or [])
+            if isinstance(item, dict)
+        ]
         self.report_id = drill_id or (
             "shadow-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         )
@@ -473,7 +478,14 @@ class ShadowManager:
                 services.append(str(item["stop"]))
         return services
 
-    def _recreate_service(self, name: str) -> list[str]:
+    def _compose_service_argv(
+        self,
+        name: str,
+        *,
+        target_service: str = "",
+        profile: str = "",
+        recreate: bool = False,
+    ) -> list[str]:
         service = next(
             (
                 item
@@ -488,7 +500,7 @@ class ShadowManager:
             None,
         )
         if service is None:
-            raise ShadowError(f"shadow recreate service {name!r} not in start_order")
+            raise ShadowError(f"shadow service {name!r} not in start_order")
         source = str(service.get("source") or "")
         if not source:
             raise ShadowError(f"service {name!r} has no compose source")
@@ -513,6 +525,8 @@ class ShadowManager:
         ]
         if project:
             argv += ["-p", project]
+        if profile:
+            argv += ["--profile", profile]
         env_file = str(service.get("env_file") or "")
         if env_file:
             if not env_file.startswith("/"):
@@ -520,8 +534,27 @@ class ShadowManager:
             argv += ["--env-file", env_file]
         for compose_file in compose_files:
             argv += ["-f", f"{directory}/{compose_file}"]
-        argv += ["up", "-d", "--force-recreate"]
+        argv += ["up", "-d"]
+        if recreate:
+            argv.append("--force-recreate")
+        if target_service:
+            argv.append(target_service)
         return argv
+
+    def _recreate_service(self, name: str) -> list[str]:
+        return self._compose_service_argv(name, recreate=True)
+
+    def _start_service_argv(self, entry: dict[str, Any]) -> tuple[str, list[str]]:
+        service_ref = str(entry.get("service") or entry.get("name") or "")
+        if not service_ref:
+            raise ShadowError("shadow start_services entry requires service")
+        target_service = str(entry.get("target_service") or service_ref)
+        profile = str(entry.get("profile") or "")
+        return target_service, self._compose_service_argv(
+            service_ref,
+            target_service=target_service,
+            profile=profile,
+        )
 
     # ------------------------------------------------------------------
     # State helpers
@@ -707,6 +740,16 @@ class ShadowManager:
                     mutating=True,
                     description=f"Recreate {name} so shadow public URLs apply",
                 )
+        for entry in self.start_services:
+            target_service, argv = self._start_service_argv(entry)
+            self._add(
+                "services",
+                f"start-shadow-{target_service}",
+                "target",
+                argv,
+                mutating=True,
+                description=f"Start target shadow service {target_service}",
+            )
         self._add(
             "dns",
             "add-shadow-adguard",
@@ -796,6 +839,24 @@ class ShadowManager:
             best_effort=libvirt,
             description="Remove shadow NPM .conf files and reload OpenResty",
         )
+        for entry in self.start_services:
+            target_service, argv = self._start_service_argv(entry)
+            stop_argv = list(argv)
+            # Replace trailing ``up -d [service]`` with ``stop [service]``.
+            try:
+                up_index = stop_argv.index("up")
+            except ValueError:
+                up_index = len(stop_argv)
+            stop_argv = stop_argv[:up_index] + ["stop", target_service]
+            self._add(
+                "cleanup",
+                f"stop-shadow-{target_service}",
+                "target",
+                stop_argv,
+                mutating=True,
+                best_effort=libvirt,
+                description=f"Stop target shadow service {target_service}",
+            )
         if libvirt:
             self._add(
                 "cleanup",

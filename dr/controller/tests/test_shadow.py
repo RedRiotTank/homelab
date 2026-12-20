@@ -504,6 +504,10 @@ spec:
           APPFLOWY_BASE_URL: https://dr-appflowy.example.com
     recreate:
       - appflowy
+    start_services:
+      - service: appflowy
+        target_service: appflowy-worker
+        profile: dr-side-effects
 """
 
 
@@ -537,6 +541,7 @@ class ShadowPlanTests(unittest.TestCase):
             self.assertIn("sync-shadow-npm-configs", names)
             self.assertIn("apply-shadow-env", names)
             self.assertIn("recreate-shadow-appflowy", names)
+            self.assertIn("start-shadow-appflowy-worker", names)
             self.assertIn("add-shadow-adguard", names)
             self.assertIn("verify-shadow-dns", names)
             self.assertIn("verify-shadow-https", names)
@@ -548,6 +553,14 @@ class ShadowPlanTests(unittest.TestCase):
             self.assertFalse(any("stop-source" in name for name in names))
             self.assertFalse(any("router" in name for name in names))
             self.assertFalse(any(name.startswith("start-target") for name in names))
+            start_step = next(
+                step
+                for step in result.steps
+                if step["name"] == "start-shadow-appflowy-worker"
+            )
+            self.assertIn("--profile", start_step["argv"])
+            self.assertIn("dr-side-effects", start_step["argv"])
+            self.assertEqual(start_step["argv"][-1], "appflowy-worker")
             # Source is only ever touched by read-only preflight/verification.
             for step in result.steps:
                 if step["host"] == "source":
@@ -578,6 +591,7 @@ class ShadowPlanTests(unittest.TestCase):
             self.assertIn("verify-shadow-adguard-removed", names)
             self.assertIn("remove-shadow-npm", names)
             self.assertIn("sync-shadow-npm-configs", names)
+            self.assertIn("stop-shadow-appflowy-worker", names)
             self.assertIn("destroy-target-vm", names)
             self.assertIn("start-media-service", names)
             self.assertIn("source-docker", names)

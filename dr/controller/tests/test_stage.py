@@ -170,6 +170,60 @@ class StageTests(unittest.TestCase):
             self.assertIn("core/backup/opt/compose/appflowy", joined)
             self.assertIn("/target/compose/appflowy/.env", joined)
 
+    def test_env_pairs_include_core_app_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            manager.services = {
+                "start_order": [
+                    {
+                        "name": "komodo",
+                        "project": "komodo",
+                        "source": "core/komodo",
+                    }
+                ]
+            }
+            pairs = manager._env_pairs("/stage", "/target")
+            self.assertIn("/opt/core/komodo|/target/core/komodo/.env", pairs)
+
+    def test_db_import_clean_before_drops_schemas_and_checks_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            item = {
+                "container": "appflowy-postgres-1",
+                "dump": "appflowy-postgres.sql.gz",
+                "engine": "postgresql",
+                "command": "gunzip -c /restore/x | psql -U \"$POSTGRES_USER\" -d postgres",
+                "clean_before": True,
+            }
+            script = manager._db_import_script(item, "/srv/dr-stage")
+            self.assertIn("DROP SCHEMA", script)
+            self.assertIn("CREATE SCHEMA public", script)
+            self.assertIn("ON_ERROR_STOP=1", script)
+            self.assertIn("grep -E '^ERROR:'", script)
+            self.assertIn("already exists", script)
+            plain = dict(item)
+            plain.pop("clean_before")
+            plain_script = manager._db_import_script(plain, "/srv/dr-stage")
+            self.assertNotIn("DROP SCHEMA", plain_script)
+
     def test_target_compose_uses_profile_project_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = StageManager(

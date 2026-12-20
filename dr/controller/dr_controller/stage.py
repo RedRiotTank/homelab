@@ -1181,6 +1181,45 @@ virt-install --connect qemu:///system \
             )
         dump_path = f"{stage_dir.rstrip('/')}/core/data/dbdumps/{dump}"
         decompress = engine in ("postgresql", "mariadb") and dump.endswith(".gz")
+        clean_before = bool(item.get("clean_before"))
+        if engine == "postgresql" and clean_before:
+            database = str(item.get("database") or "postgres")
+            clean_sql = (
+                "DO $$ DECLARE r record; BEGIN "
+                "FOR r IN SELECT nspname FROM pg_namespace "
+                "WHERE nspname NOT LIKE 'pg_%' "
+                "AND nspname <> 'information_schema' LOOP "
+                "EXECUTE 'DROP SCHEMA ' || quote_ident(r.nspname) || ' CASCADE'; "
+                "END LOOP; END $$; CREATE SCHEMA public;"
+            )
+            clean_inner = (
+                'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" '
+                f"-d {shlex.quote(database)} -c {shlex.quote(clean_sql)}"
+            )
+            clean_cmd = (
+                f"docker exec {shlex.quote(container)} "
+                f"sh -lc {shlex.quote(clean_inner)}"
+            )
+            if decompress:
+                import_cmd = (
+                    f"gunzip -c {shlex.quote(dump_path)} | "
+                    f"docker exec -i {shlex.quote(container)} "
+                    f"sh -lc {shlex.quote(command)}"
+                )
+            else:
+                import_cmd = (
+                    f"docker exec -i {shlex.quote(container)} "
+                    f"sh -lc {shlex.quote(command)} < {shlex.quote(dump_path)}"
+                )
+            return (
+                f"set -euo pipefail; [ -f {shlex.quote(dump_path)} ]; "
+                f"{clean_cmd}; "
+                "err=$(mktemp); "
+                f"if ! ({import_cmd}) 2>\"$err\"; then cat \"$err\" >&2; rm -f \"$err\"; exit 1; fi; "
+                "if grep -E '^ERROR:' \"$err\" | grep -vE 'role \".*\" already exists' >&2; "
+                "then cat \"$err\" >&2; rm -f \"$err\"; exit 1; fi; "
+                "rm -f \"$err\""
+            )
         if decompress:
             feed = f"gunzip -c {shlex.quote(dump_path)} | docker exec -i {shlex.quote(container)} sh -lc {shlex.quote(command)}"
         else:
@@ -1384,9 +1423,11 @@ exit 1
                 # /opt on the target; it is the exact production environment.
                 f"/opt/compose/{project}",
                 f"/opt/stacks/{project}",
+                f"/opt/core/{project}",
                 f"{stage_dir}/core/data/stack-envs/opt/stacks/{project}",
                 f"{stage_dir}/core/backup/opt/compose/{project}",
                 f"{stage_dir}/core/backup/opt/stacks/{project}",
+                f"{stage_dir}/core/backup/opt/core/{project}",
             ):
                 pairs.append(f"{root}|{destination}")
         return pairs
