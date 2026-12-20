@@ -704,6 +704,40 @@ class StageManager:
                 mutating=True,
             )
 
+        # Seed application code excluded from the backup from the restored
+        # container image (for example Nextcloud bundled code), keeping the
+        # restored config/custom_apps/data intact.
+        for index, seed in enumerate(self.restore.get("image_seeds") or []):
+            if not isinstance(seed, dict):
+                continue
+            seed_name = str(seed.get("name") or f"seed-{index}")
+            self._add(
+                "restore",
+                f"seed-{seed_name}",
+                "target",
+                ["sudo", "-n", "bash", "-c", self._image_seed_script(seed)],
+                mutating=True,
+                description=str(
+                    seed.get("description")
+                    or f"Seed image code for {seed_name}"
+                ),
+            )
+        for index, item in enumerate(self.restore.get("host_dirs") or []):
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "").strip()
+            if not path:
+                continue
+            name = str(item.get("name") or Path(path).name or f"dir-{index}")
+            self._add(
+                "restore",
+                f"host-dir-{name}",
+                "target",
+                ["sudo", "-n", "bash", "-c", self._host_dirs_script(item)],
+                mutating=True,
+                description=f"Ensure host directory {path} with ownership",
+            )
+
         # Start stacks in declared order, isolated.
         for service in self.services.get("start_order") or []:
             if service.get("phase") in ("preflight", "cutover"):
@@ -720,11 +754,15 @@ class StageManager:
             project_name = str(
                 service.get("project") or service.get("name") or ""
             )
+            project_dir = str(
+                service.get("runtime_dir")
+                or f"{target_repo.rstrip('/')}/{source_path}"
+            )
             compose_args = [
                 "docker",
                 "compose",
                 "--project-directory",
-                f"{target_repo.rstrip('/')}/{source_path}",
+                project_dir,
             ]
             if project_name:
                 compose_args += ["-p", project_name]
@@ -1161,6 +1199,67 @@ virt-install --connect qemu:///system \
             "echo \"waiting for $c readiness ($i/90)\" >&2; sleep 2; done; "
             f"echo {shlex.quote('container ' + container + ' did not become ready')} >&2; exit 1"
         )
+
+    @staticmethod
+    def _host_dirs_script(item: dict[str, Any]) -> str:
+        path = str(item.get("path") or "").strip()
+        if not path:
+            raise StageError("host_dirs entry requires path")
+        owner = str(item.get("owner") or "").strip()
+        mode = str(item.get("mode") or "0755").strip()
+        commands = [
+            "set -euo pipefail",
+            f"install -d -m {shlex.quote(mode)} {shlex.quote(path)}",
+        ]
+        if owner:
+            commands.append(f"chown {shlex.quote(owner)} {shlex.quote(path)}")
+        files = item.get("files") or {}
+        if isinstance(files, dict):
+            for name, content in sorted(files.items()):
+                full = f"{path.rstrip('/')}/{str(name).lstrip('/')}"
+                q_full = shlex.quote(full)
+                q_content = shlex.quote(str(content))
+                line = (
+                    f"if [ ! -e {q_full} ]; then "
+                    f"printf '%s' {q_content} > {q_full}; "
+                )
+                if owner:
+                    line += f"chown {shlex.quote(owner)} {q_full}; "
+                line += "fi"
+                commands.append(line)
+        return "; ".join(commands)
+
+    @staticmethod
+    def _image_seed_script(seed: dict[str, Any]) -> str:
+        image = str(seed.get("image") or "").strip()
+        source = str(seed.get("source") or "").strip()
+        target = str(seed.get("target") or "").strip()
+        entries = [
+            str(entry).strip()
+            for entry in (seed.get("entries") or [])
+            if str(entry).strip()
+        ]
+        if not image or not source or not target or not entries:
+            raise StageError(
+                "image_seeds entry requires image, source, target and entries"
+            )
+        entries_arg = " ".join(shlex.quote(entry) for entry in entries)
+        target_q = shlex.quote(target)
+        script = (
+            "set -euo pipefail; "
+            f"install -d -m 0755 {target_q}; "
+            f"docker run --rm --user 0:0 --entrypoint tar "
+            f"{shlex.quote(image)} -C {shlex.quote(source)} -cf - {entries_arg} | "
+            f"tar -C {target_q} -xf -"
+        )
+        owner = str(seed.get("owner") or "").strip()
+        if owner:
+            owned_paths = " ".join(
+                shlex.quote(f"{target.rstrip('/')}/{entry}")
+                for entry in entries
+            )
+            script += f"; chown -R {shlex.quote(owner)} {owned_paths}"
+        return script
 
     def _db_import_script(self, item: dict[str, Any], stage_dir: str) -> str:
         container = str(item.get("container") or "")

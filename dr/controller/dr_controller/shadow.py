@@ -366,6 +366,11 @@ class ShadowManager:
             for item in (self.shadow_cfg.get("sync_from_source") or [])
             if isinstance(item, dict)
         ]
+        self.target_commands = [
+            item
+            for item in (self.shadow_cfg.get("target_commands") or [])
+            if isinstance(item, dict)
+        ]
         self.report_id = drill_id or (
             "shadow-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         )
@@ -518,6 +523,7 @@ class ShadowManager:
         if override.exists() and "docker-compose.dr.yml" not in compose_files:
             compose_files.append("docker-compose.dr.yml")
         directory = f"{self.target_repo}/{source}"
+        project_dir = str(service.get("runtime_dir") or directory)
         argv = [
             "sudo",
             "-n",
@@ -526,7 +532,7 @@ class ShadowManager:
             "docker",
             "compose",
             "--project-directory",
-            directory,
+            project_dir,
         ]
         if project:
             argv += ["-p", project]
@@ -776,6 +782,28 @@ class ShadowManager:
                 mutating=True,
                 payload=dict(entry),
                 description=f"Sync live source assets for shadow ({name})",
+            )
+        for entry in self.target_commands:
+            name = str(entry.get("name") or "command")
+            raw = entry.get("command") or entry.get("argv")
+            if isinstance(raw, str):
+                argv = shlex.split(raw)
+            elif isinstance(raw, list):
+                argv = [str(part) for part in raw]
+            else:
+                argv = []
+            if not argv:
+                raise ShadowError(f"shadow target_commands {name} has no command")
+            self._add(
+                "commands",
+                f"target-{name}",
+                "target",
+                argv,
+                mutating=True,
+                description=str(
+                    entry.get("description")
+                    or f"Apply shadow target command {name}"
+                ),
             )
         self._add(
             "dns",

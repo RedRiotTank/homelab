@@ -461,6 +461,7 @@ spec:
       - name: appflowy
         project: appflowy
         source: compose/appflowy
+        runtime_dir: /opt/compose/appflowy
         phase: app
       - name: proxy
         project: proxy
@@ -513,6 +514,9 @@ spec:
         source_command: ["docker", "exec", "romm", "tar", "-C", "/romm", "-cf", "-", "resources"]
         target_command: ["sudo", "-n", "tar", "-C", "/opt/compose/romm", "-xf", "-"]
         timeout_seconds: 120
+    target_commands:
+      - name: nextcloud-shadow-domain
+        command: ["sudo", "-n", "docker", "exec", "-u", "www-data", "nextcloud", "php", "occ", "config:system:set", "overwritehost", "--value=dr-nextcloud.example.com"]
 """
 
 
@@ -548,6 +552,7 @@ class ShadowPlanTests(unittest.TestCase):
             self.assertIn("recreate-shadow-appflowy", names)
             self.assertIn("start-shadow-appflowy-worker", names)
             self.assertIn("sync-shadow-romm-resources", names)
+            self.assertIn("target-nextcloud-shadow-domain", names)
             self.assertIn("add-shadow-adguard", names)
             self.assertIn("verify-shadow-dns", names)
             self.assertIn("verify-shadow-https", names)
@@ -566,6 +571,11 @@ class ShadowPlanTests(unittest.TestCase):
             )
             self.assertIn("--profile", start_step["argv"])
             self.assertIn("dr-side-effects", start_step["argv"])
+            self.assertIn("--project-directory", start_step["argv"])
+            self.assertEqual(
+                start_step["argv"][start_step["argv"].index("--project-directory") + 1],
+                "/opt/compose/appflowy",
+            )
             self.assertEqual(start_step["argv"][-1], "appflowy-worker")
             # Source is only ever touched by read-only preflight/verification.
             for step in result.steps:

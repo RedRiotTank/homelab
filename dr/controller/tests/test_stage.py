@@ -224,6 +224,97 @@ class StageTests(unittest.TestCase):
             plain_script = manager._db_import_script(plain, "/srv/dr-stage")
             self.assertNotIn("DROP SCHEMA", plain_script)
 
+    def test_runtime_dir_is_used_for_restored_stack_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(PROFILE),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            manager.services = {
+                "start_order": [
+                    {
+                        "name": "example",
+                        "project": "example",
+                        "source": "compose/example",
+                        "runtime_dir": "/opt/compose/example",
+                    }
+                ]
+            }
+            step = next(
+                item for item in manager.plan() if item.name == "start-example"
+            )
+            index = step.argv.index("--project-directory")
+            self.assertEqual(step.argv[index + 1], "/opt/compose/example")
+
+    def test_host_dirs_script_creates_owned_dir_and_marker(self):
+        script = StageManager._host_dirs_script(
+            {
+                "path": "/srv/nextcloud_data",
+                "owner": "33:33",
+                "mode": "0770",
+                "files": {".ncdata": "# Nextcloud data directory\n"},
+            }
+        )
+        self.assertIn("install -d -m 0770 /srv/nextcloud_data", script)
+        self.assertIn("chown 33:33 /srv/nextcloud_data", script)
+        self.assertIn("if [ ! -e /srv/nextcloud_data/.ncdata ]", script)
+        self.assertIn("chown 33:33 /srv/nextcloud_data/.ncdata", script)
+
+    def test_image_seed_script_copies_excluded_code_from_image(self):
+        script = StageManager._image_seed_script(
+            {
+                "image": "nextcloud:latest",
+                "source": "/usr/src/nextcloud",
+                "target": "/opt/compose/nextcloud/app_config",
+                "entries": ["apps", "core", "lib"],
+                "owner": "33:33",
+            }
+        )
+        self.assertIn("docker run --rm --user 0:0 --entrypoint tar", script)
+        self.assertIn("/usr/src/nextcloud", script)
+        self.assertIn("apps core lib", script)
+        self.assertIn("tar -C /opt/compose/nextcloud/app_config -xf -", script)
+        self.assertIn("chown -R 33:33", script)
+
+    def test_image_seed_is_planned_before_starting_stacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "node.yml"
+            profile.write_text(
+                PROFILE.read_text().replace(
+                    "  restore:\n",
+                    "  restore:\n"
+                    "    image_seeds:\n"
+                    "      - name: nextcloud-code\n"
+                    "        image: nextcloud:latest\n"
+                    "        source: /usr/src/nextcloud\n"
+                    "        target: /opt/compose/nextcloud/app_config\n"
+                    "        entries: [apps, core, lib]\n",
+                    1,
+                )
+            )
+            manager = StageManager(
+                node="node-primary",
+                profile="drill-core",
+                target="local-kvm",
+                repo="remote-primary",
+                profile_path=str(profile),
+                dry_run=True,
+                report_dir=tmp,
+                repo_dir=tmp,
+            )
+            names = [step.name for step in manager.plan()]
+            self.assertIn("seed-nextcloud-code", names)
+            self.assertLess(
+                names.index("seed-nextcloud-code"),
+                names.index("start-example-stack"),
+            )
+
     def test_target_compose_uses_profile_project_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = StageManager(
