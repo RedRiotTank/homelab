@@ -12,9 +12,11 @@ repositories are mounted read-only and every Restic command uses `--no-lock`.
 ## Schedule
 
 - Day **16** of each month at **04:00 Europe/Madrid**.
-- Even months restore from `remote-primary`; odd months from `remote-secondary`
-  (`BACKREST_VERIFY_REMOTE_ROTATION`).
-- The local repository is restored every month.
+- Even months restore from the first configured remote repository; odd months
+  from the second (`BACKREST_VERIFY_REMOTE_ROTATION`, using the exact Backrest
+  repository IDs from `config.json`).
+- The local repository (`BACKREST_VERIFY_LOCAL_REPO`, or the single non-rclone
+  repository found in `config.json`) is restored every month.
 - On failure the drill retries after `BACKREST_VERIFY_RETRY_HOURS` (24 h) up to
   `BACKREST_VERIFY_MAX_RETRIES` times, then waits for the next month.
 

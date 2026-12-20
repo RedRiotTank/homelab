@@ -21,6 +21,7 @@ Environment:
   BACKREST_VERIFY_MINUTE           default 0
   BACKREST_VERIFY_TIMEZONE         default Europe/Madrid
   BACKREST_VERIFY_REMOTE_ROTATION  default remote-primary,remote-secondary
+  BACKREST_VERIFY_LOCAL_REPO       default local-repo (auto-detects a single local repo)
   BACKREST_VERIFY_READ_DATA_PERCENT default 10
   BACKREST_VERIFY_MIN_FREE_GB      default 40
   BACKREST_VERIFY_MAX_SNAPSHOT_AGE_HOURS default 36
@@ -90,6 +91,10 @@ ROTATION = [
     ).split(",")
     if item.strip()
 ]
+LOCAL_REPO = (
+    os.environ.get("BACKREST_VERIFY_LOCAL_REPO", "local-repo").strip()
+    or "local-repo"
+)
 READ_DATA_PERCENT = int(os.environ.get("BACKREST_VERIFY_READ_DATA_PERCENT", "10"))
 MIN_FREE_GB = int(os.environ.get("BACKREST_VERIFY_MIN_FREE_GB", "40"))
 MAX_SNAPSHOT_AGE_HOURS = int(
@@ -1048,14 +1053,23 @@ def run_drill(
             raise RuntimeError("no configured remote repositories for rotation")
         month = dt.datetime.now(tzinfo()).month
         selected_remote = rotation[month % len(rotation)]
-        default_repos = ["local-repo", selected_remote]
+        local_repo = LOCAL_REPO
+        if local_repo not in repos:
+            local_candidates = [
+                repo_id
+                for repo_id, repo in repos.items()
+                if not str(repo.get("uri") or "").startswith("rclone:")
+            ]
+            if len(local_candidates) == 1:
+                local_repo = local_candidates[0]
+        default_repos = [local_repo, selected_remote]
         restore_repos = repos_override or default_repos
         restore_repos = list(dict.fromkeys(repo for repo in restore_repos if repo))
         unknown = [repo for repo in restore_repos if repo not in repos]
         if unknown:
             raise RuntimeError("unknown repository: " + ", ".join(unknown))
-        if "local-repo" not in repos:
-            raise RuntimeError("local-repo is not configured")
+        if local_repo not in repos:
+            raise RuntimeError(f"{local_repo} is not configured")
 
         for repo_id in sorted(repos):
             repo = repos[repo_id]
