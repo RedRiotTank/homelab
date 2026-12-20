@@ -316,6 +316,7 @@ volume. Copy each dump to its runtime path:
 | `sqlite/prowlarr.sqlite` | `/opt/compose/arr-stack/prowlarr/config/prowlarr.db` |
 | `sqlite/calibre.sqlite` | `/opt/compose/bookshelf/config/calibre-web/app.db` |
 | `sqlite/grafana.sqlite` | `/var/lib/docker/volumes/monitoring-stack-gpnc_grafana-data/_data/grafana.db` |
+| `sqlite/yamtrack.sqlite` | `/opt/compose/yamtrack/db/db.sqlite3` |
 
 For Vaultwarden, also restore `vaultwarden-data/config.json`,
 `vaultwarden-data/rsa_key.pem`, `attachments/`, `sends/` and `icon_cache/` to
@@ -529,6 +530,7 @@ restic -r "$REPO" mount /mnt/restic --no-lock --allow-other
 | Staged home config | `/data/home-config` | Core (Phase 1) | `/home/user` |
 | Staged host config | `/data/host-config` | Core (Phase 1) | `/etc` whitelist |
 | Nextcloud files | `/backup/srv/nextcloud_data` | HeavyData | `/srv/nextcloud_data` |
+| Yamtrack/Floppy image cache | `/backup/srv/appdata/yamtrack/image-cache` | ImageCache | `/srv/appdata/yamtrack/image-cache` |
 
 ## 15. Appendix C — Known gaps and TODOs
 

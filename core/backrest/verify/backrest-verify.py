@@ -670,7 +670,7 @@ def validate_dbdumps(root: Path, checks: Checks) -> None:
                 bad_sqlite.append(path.name)
         except sqlite3.Error as error:
             bad_sqlite.append(f"{path.name}: {error}")
-    expected_sqlite = 8
+    expected_sqlite = 9
     if len(sqlite_files) < expected_sqlite:
         bad_sqlite.append(f"only {len(sqlite_files)} of {expected_sqlite} sqlite dumps")
     if bad_sqlite:

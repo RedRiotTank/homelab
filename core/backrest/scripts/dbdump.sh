@@ -148,6 +148,7 @@ sqlite_backup sonarr      sonarr                  /config/sonarr.db
 sqlite_backup prowlarr    prowlarr                /config/prowlarr.db
 sqlite_backup calibre     calibre-web             /config/app.db
 sqlite_backup grafana     grafana                 /var/lib/grafana/grafana.db
+sqlite_backup yamtrack    yamtrack                /yamtrack/db/db.sqlite3
 
 # --- Files outside the backrest mounts ------------------------------------
 vaultwarden_data

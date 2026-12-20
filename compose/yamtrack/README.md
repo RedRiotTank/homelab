@@ -16,6 +16,17 @@ and physical ownership tracking features are included.
 - **`/opt/compose/yamtrack/redis`**: Persistent Redis data (outside Git).
 - **`/srv/appdata/yamtrack/image-cache`**: Persistent cache for saved-library artwork (outside Git).
 
+## Backups
+
+The stack is covered by the Backrest stack in `core/backrest`:
+
+- `/opt/compose/yamtrack/db` (SQLite database, uploaded covers and metadata)
+  and `/opt/compose/yamtrack/redis` are included in the Core plans, and
+  `dbdump.sh` also writes a consistent online SQLite dump to
+  `/data/dbdumps/sqlite/yamtrack.sqlite`.
+- `/srv/appdata/yamtrack/image-cache` is included in the weekly ImageCache plan.
+- Compose definitions live in the homelab Git tree mounted as `/backup/homelab`.
+
 ## Deployment with Komodo
 
 1. Add this directory as a Stack in Komodo, pointing to `compose/yamtrack` in

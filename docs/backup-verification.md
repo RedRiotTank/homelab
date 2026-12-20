@@ -138,6 +138,10 @@ the new daily retention starts from these snapshots.
 | Infrastructure and app config trees | `/opt` (except `/opt/stacks`) | Core | Config and tiny state; bulk paths listed below are excluded |
 | Homelab Git working tree | `/home/user/homelab` | Core | Includes gitignored local files such as Prometheus target files. The `.git` directory is excluded; GitHub is the history source. |
 | SQLite/DB dumps and helper scripts | `/data/dbdumps`, `/data/scripts` | Core | Generated inside the Backrest volume |
+| Yamtrack/Floppy database and uploaded covers | `/opt/compose/yamtrack/db` | Core + logical dump (`sqlite/yamtrack.sqlite`) | SQLite volume files remain in Core; pre-backup hook also writes a consistent online SQLite dump |
+| Yamtrack/Floppy Redis state | `/opt/compose/yamtrack/redis` | Core | Runtime Redis persistence |
+| Yamtrack/Floppy image cache | `/srv/appdata/yamtrack/image-cache` | ImageCache (cloud, weekly) | Regenerable library artwork cache; backed up with the DR image cache |
+| Backrest configuration | `/var/lib/docker/volumes/backrest_config` | Core | Excluded: `backrest_cache`, `backrest_data`, `backrest_tmp` runtime volumes |
 | Nextcloud user files | `/srv/nextcloud_data` | HeavyData (cloud only) | Intentionally absent from the local repo |
 | Nextcloud database | `/opt/compose/nextcloud/db_data` | Core dump (`nextcloud-postgres.dump`) | Volume excluded; logical dump restored |
 | Nextcloud code | `/opt/compose/nextcloud/app_config` | Excluded (code) | Keep `config/`, `custom_apps/`, `themes/`; the image provides the rest |
@@ -155,7 +159,7 @@ the new daily retention starts from these snapshots.
 | TLS certificates | `npm_letsencrypt` | Core | Plus NPM database dump |
 | DNS, Cloudflare, VPN identity | External / secrets | Recovery kit + runbook | Not fully reproducible from backup alone |
 | Host OS configuration (`/etc`, systemd units) | Host | Core (`/data/host-config`) | Selective whitelist; machine identity and host keys excluded |
-| Media, ROM data, torrents, Jellyfin metadata | `/srv/media`, `/mnt/media`, `/srv/torrents`, `/srv/appdata` | Intentionally excluded | Replaceable or re-creatable; Romm reindexes from `/mnt/media` |
+| Media, ROM data, torrents, Jellyfin metadata | `/srv/media`, `/mnt/media`, `/srv/torrents`, `/srv/appdata` (except Yamtrack image cache) | Intentionally excluded | Replaceable or re-creatable; Romm reindexes from `/mnt/media` |
 
 Romm reindex tooling is preserved in `/opt/compose/romm/tools` (inside the Core
 backup). The active library symlinks point to `/mnt/media/Juegos/Retro`; cover
