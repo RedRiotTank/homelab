@@ -244,17 +244,17 @@ groups:
   - alert: ContainerMemoryUsageHigh
     annotations:
       summary: "Container {{ $labels.name }} memory usage is high"
-      description: "The container {{ $labels.name }} on instance {{ $labels.instance }} is using more than 80% of its allocated memory.\nVALUE = {{ $value }}"
-    expr: container_memory_working_set_bytes{name=~".+"} / (container_spec_memory_limit_bytes{name=~".+"} > 0) > 0.8
-    for: 5m
+      description: "The container {{ $labels.name }} on instance {{ $labels.instance }} is using more than 80% of its allocated RSS memory (excluding reclaimable page cache).\nVALUE = {{ $value }}"
+    expr: avg_over_time(container_memory_rss{name=~".+"}[5m]) / (container_spec_memory_limit_bytes{name=~".+"} > 0) > 0.8
+    for: 10m
     labels:
       severity: warning
 
   - alert: ContainerMemoryAlmostOut
     annotations:
       summary: "Container {{ $labels.name }} memory almost full"
-      description: "The container {{ $labels.name }} on instance {{ $labels.instance }} is using more than 90% of its allocated memory.\nVALUE = {{ $value }}"
-    expr: container_memory_working_set_bytes{name=~".+"} / (container_spec_memory_limit_bytes{name=~".+"} > 0) > 0.9
+      description: "The container {{ $labels.name }} on instance {{ $labels.instance }} is using more than 90% of its allocated RSS memory (excluding reclaimable page cache).\nVALUE = {{ $value }}"
+    expr: container_memory_rss{name=~".+"} / (container_spec_memory_limit_bytes{name=~".+"} > 0) > 0.9
     for: 2m
     labels:
       severity: critical

@@ -737,7 +737,7 @@ desplegada todavía y no incluye acciones destructivas de restore/cutover.
 | Capacidad de `edge-node` | 15 GiB totales; Jellyfin usa ~7.3 GiB; una VM de 10–12 GiB puede no caber. | Medir memoria real de `drill-core`; parar Jellyfin durante el drill o usar target externo; preflight bloquea si falta memoria. |
 | Router manual | El drill no es 100% desatendido. | Confirmación Telegram; estado `WAITING_ROUTER_CONFIRMATION`; runbook. |
 | AdGuard en control-node es dependencia | Si control-node cae, la LAN pierde DNS. | `1.1.1.1` secundario en el PC; Fase 5 witness/DNS secundario. |
-| Imágenes locales | Un host limpio no puede pullear `fiscus-demo`, `pseudorandom`, `kitsunarr`, `backrest-verify`, `portfolio`. | `docker save` cifrado o registry; manifiesto de imágenes. |
+| Imágenes locales | Un host limpio no puede pullear `fiscus-demo`, `pseudorandom-api`, `kitsunarr`, `backrest-verify`, `portfolio`. | `docker save` cifrado o registry; manifiesto de imágenes. |
 | Stacks fuera de Git | `fiscus-demo`, `portfolio` y `pseudorandomometricsequencesapi` viven en `/opt/compose` como Files on Host. | Se mantienen fuera de Git por decisión explícita; respaldar `/opt/compose` y validar en preflight. |
 | Cobertura de control-node | Solo Jellyfin config 3.4 GB; no hay backup completo del nodo. | Fase 5: backup de `/opt/core`, `/opt/compose`, systemd y agentes. |
 | Servicios de host | Samba, MariaDB, PM2, rclone, cron no están en el foco Docker. | Matriz de cobertura; decidir Fase 6. |
@@ -782,7 +782,7 @@ desplegada todavía y no incluye acciones destructivas de restore/cutover.
 9. `nextcloud` (DB primero, luego app).
 10. `romm` (DB primero, luego app).
 11. `appflowy` (Postgres primero, luego app).
-12. `arr-stack`, `bookshelf`, `homarr`, `portfolio`, `pseudorandom`, `fiscus-demo`.
+12. `arr-stack`, `bookshelf`, `homarr`, `portfolio`, `pseudorandomometricsequencesapi`, `fiscus-demo`.
 13. `tailscale-client` solo en cutover.
 
 Orden inverso para parar.

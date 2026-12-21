@@ -1,7 +1,7 @@
 # Fiscus
 
-Production-oriented Compose stack for [Fiscus](../../../dev/Fiscus) (source:
-`/home/deployer/dev/Fiscus`, GitHub `RedRiotTank/Fiscus`). It is the real
+Production-oriented Compose stack for [Fiscus](https://github.com/RedRiotTank/Fiscus)
+(local development checkout: `/home/deployer/dev/Fiscus`). It is the real
 service definition and is intentionally **not registered in Komodo yet** while
 the application is still under development.
 

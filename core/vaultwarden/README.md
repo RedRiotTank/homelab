@@ -100,5 +100,6 @@ Vaultwarden serves live-sync notifications on the same port as the web vault (no
 ### First-Run Hardening
 
 1. Deploy with `SIGNUPS_ALLOWED=true`, create the account(s) you need, then redeploy with `SIGNUPS_ALLOWED=false`.
-2. Treat `ADMIN_TOKEN` like any other root credential — store it in Komodo's environment variables, not in a committed `.env` file (see [.gitignore](../../.gitignore)).
-3. Consider enabling two-factor authentication (TOTP/WebAuthn) on every account from the vault's own **Settings → Security** page; Vaultwarden supports this out of the box without additional configuration here.
+2. **Admin panel settings override environment variables:** once configuration is saved from `<VAULTWARDEN_DOMAIN>/admin`, Vaultwarden stores it in `data/config.json` inside the data volume and uses those values instead of `SIGNUPS_ALLOWED`, `DOMAIN`, and `ADMIN_TOKEN` on restart (the startup log warns about this). Make sure `signups_allowed` is also `false` in that file, or change it from the admin panel, not only in Komodo.
+3. Treat `ADMIN_TOKEN` like any other root credential — store it in Komodo's environment variables, not in a committed `.env` file (see [.gitignore](../../.gitignore)).
+4. Consider enabling two-factor authentication (TOTP/WebAuthn) on every account from the vault's own **Settings → Security** page; Vaultwarden supports this out of the box without additional configuration here.
