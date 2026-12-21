@@ -402,8 +402,9 @@ services:
       appflowy_cloud:
         condition: service_healthy
     networks:
-      - default
-      - mcp_proxy
+      default: {}
+      mcp_proxy:
+        aliases: [mcp-ingress]
 
   appflowy_web:
     restart: on-failure
