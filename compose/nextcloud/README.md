@@ -5,6 +5,8 @@ A containerized and secure deployment of Nextcloud, utilizing PostgreSQL for the
 ## Structure
 
 - **`docker-compose.yml`**: The core, portable configuration for Nextcloud, PostgreSQL, and Redis.
+- **`Dockerfile`**: Builds the Nextcloud image with `ffmpeg`/`ffprobe` for video previews.
+- **`previews.config.php`**: Enables image and video (`OC\Preview\Movie`) preview providers; mounted into Nextcloud's `config/` directory.
 - **`.env.example`**: Template for required environment variables.
 - **`app_config/`**: Directory for Nextcloud's internal configuration (ignored by Git).
 - **`db_data/`**: Directory for PostgreSQL database persistence (ignored by Git).
@@ -54,10 +56,29 @@ networks:
 Once configured, deploy the stack:
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
+When deploying through Komodo, enable **Run Build** for the stack so the custom
+Nextcloud image (with `ffmpeg`) is rebuilt from the repository's `Dockerfile`.
+If an older deployment already exists, redeploy the stack after pulling the
+change and recreate the `nextcloud` container.
+
 The service will be accessible locally at `http://127.0.0.1:8282` (or the port defined in your `.env` file).
+
+### Video previews
+
+Nextcloud ships with the `OC\Preview\Movie` provider disabled and does not
+include `ffmpeg` in the upstream image. This stack builds a small image based on
+`nextcloud:latest` that installs `ffmpeg` (which includes `ffprobe`), and mounts
+`previews.config.php` read-only at
+`/var/www/html/config/previews.config.php` to enable `OC\Preview\Movie` while
+keeping the default image/text preview providers.
+
+Existing videos get a thumbnail the next time the files view requests one. To
+force preview generation for an existing folder, install the `previewgenerator`
+app and run `occ preview:generate-all --path="/<user>/files/<folder>"`, or use
+`occ preview:generate <file> <width> <height>` for a single file.
 
 ## Backups & Disaster Recovery
 

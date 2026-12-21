@@ -21,7 +21,10 @@ services:
 
   nextcloud:
     container_name: nextcloud
-    image: nextcloud:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${NEXTCLOUD_IMAGE:-nextcloud-custom:latest}
     cpus: 2
     mem_limit: 2g
     restart: unless-stopped
@@ -31,6 +34,7 @@ services:
     volumes:
       - ${NEXTCLOUD_APP_CONFIG_PATH:-/opt/compose/nextcloud/app_config}:/var/www/html
       - ${NEXTCLOUD_DATA_PATH:-/srv/nextcloud_data}:/var/www/html/data
+      - ./previews.config.php:/var/www/html/config/previews.config.php:ro
     environment:
       - POSTGRES_HOST=nextcloud-db
       - POSTGRES_DB=${POSTGRES_DB:-nextcloud}
