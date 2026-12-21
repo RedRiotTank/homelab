@@ -119,11 +119,15 @@ Because AdGuard runs inside the `proxy_net` Docker network, UDP DNS queries comi
 **The Solution:** DO NOT use the standard "DNS Rewrites" tab, as it overrides everything globally. Instead, use **Custom Filtering Rules** in the AdGuard UI (`Filters -> Custom filtering rules`) to exploit the SNAT behavior:
 
 ```
-! 1. If the client is Docker/Tailscale SNAT (<docker-gateway-ip>), return the VPN tunnel IP
-||yourdomain.com^$client=<docker-gateway-ip>,dnsrewrite=<tailnet-dns-ip>
+! 0. The VPN control-server domain must resolve to its public IP for VPN clients,
+!    otherwise clients cannot reconnect when the tunnel is not up yet (reconnect loop).
+@@||vpn.yourdomain.com^$client=<tailnet-cidr>|<docker-gateway-ip>,dnsrewrite
+
+! 1. Docker/Tailscale clients (SNAT gateway or tailnet range), return the VPN tunnel IP
+||yourdomain.com^$client=<tailnet-cidr>|<docker-gateway-ip>,dnsrewrite=<tailnet-dns-ip>
 
 ! 2. For everyone else (e.g., physical LAN clients), return the physical host IP
-||yourdomain.com^$client=~<docker-gateway-ip>,dnsrewrite=<host-lan-ip>
+||yourdomain.com^$client=~<tailnet-cidr>|~<docker-gateway-ip>,dnsrewrite=<host-lan-ip>
 ```
 
-_(Replace `yourdomain.com` and the IPs with your actual environment values. If the Split-DNS breaks after a Docker network recreation, check the AdGuard Query Log to see if the `<docker-gateway-ip>` gateway IP has shifted to a different subnet.)_
+_(Replace `yourdomain.com`, `vpn.yourdomain.com`, `<tailnet-cidr>` (e.g. `100.64.0.0/10`), and the IPs with your actual environment values. The `@@...$dnsrewrite` exception is required so the Headscale control domain resolves through public DNS for Tailscale clients; rewriting it to the tunnel IP can trap clients in a control reconnect loop. If the Split-DNS breaks after a Docker network recreation, check the AdGuard Query Log to see if the `<docker-gateway-ip>` gateway IP has shifted to a different subnet.)_

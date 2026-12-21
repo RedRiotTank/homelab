@@ -1,6 +1,6 @@
 services:
   headscale:
-    image: headscale/headscale:stable
+    image: headscale/headscale:v0.29.8
     cpus: 0.5
     mem_limit: 512m
     container_name: headscale

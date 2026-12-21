@@ -1,6 +1,6 @@
 services:
   client:
-    image: tailscale/tailscale:${TAILSCALE_VERSION:-stable}
+    image: tailscale/tailscale:${TAILSCALE_VERSION:-v1.106.6}
     cpus: ${TAILSCALE_CPUS:-0.5}
     mem_limit: ${TAILSCALE_MEM_LIMIT:-256m}
     container_name: ${CONTAINER_NAME:-tailscale}

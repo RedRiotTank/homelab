@@ -118,6 +118,17 @@ The override layer (proxy + monitoring network attachment and logging labels) is
 
 ## Specific Notes
 
+### Tailscale 1.106+ compatibility
+
+Tailscale clients v1.106+ negotiate a hybrid post-quantum WireGuard handshake
+(ML-KEM-768). Headscale v0.29.7 and older send every peer the viewer's
+capability version instead of the peer's own, so v1.106+ clients try the hybrid
+handshake against older peers and all data traffic between them fails even
+though both appear connected in the control plane/DERP. Headscale v0.29.8 fixes
+this (`juanfont/headscale#3724`); the compose file pins
+`headscale/headscale:v0.29.8`. Do not downgrade below v0.29.8 while any
+Tailscale node runs v1.106+ (the mobile/desktop apps auto-update).
+
 ### Connecting Nodes
 
 Once the Headscale control server is up, attach machines to the mesh:

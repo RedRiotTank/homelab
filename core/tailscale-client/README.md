@@ -57,7 +57,7 @@ Every other stack's `docker-compose.override.yml` in this repo exists to attach 
 | `HEADSCALE_URL` | _(required)_ | The Headscale control server's login-server URL (e.g., `https://vpn.example.com`). |
 | `HEADSCALE_AUTHKEY` | _(required)_ | Pre-auth key used to join the tailnet without manual browser authentication. |
 | `CONTAINER_NAME` | `tailscale` | Docker container name. |
-| `TAILSCALE_VERSION` | `stable` | Image tag for `tailscale/tailscale`. |
+| `TAILSCALE_VERSION` | `v1.106.6` | Image tag for `tailscale/tailscale`. Use **v1.106.6 or newer**: Tailscale v1.106+ clients use a hybrid post-quantum (ML-KEM-768) WireGuard handshake, and the Docker `stable` tag was still lagging on v1.104.7 when this was pinned. |
 | `TAILSCALE_EXTRA_ARGS` | _(empty)_ | Appended to `--login-server=...` for advanced `tailscaled` flags. |
 | `TAILSCALE_ACCEPT_DNS` | `true` | Whether to accept MagicDNS/nameserver settings pushed by Headscale (needed for the [Split-Brain DNS](../adguard/README.md) setup). |
 
