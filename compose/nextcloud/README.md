@@ -80,6 +80,25 @@ force preview generation for an existing folder, install the `previewgenerator`
 app and run `occ preview:generate-all --path="/<user>/files/<folder>"`, or use
 `occ preview:generate <file> <width> <height>` for a single file.
 
+### End-to-end encryption (E2EE)
+
+The server-side encryption app must remain disabled for E2EE. Install and enable
+the client-side app with:
+
+```bash
+docker exec -u www-data nextcloud php occ app:install end_to_end_encryption
+```
+
+E2EE is intentionally client-side: user keys and the recovery mnemonic are
+created and kept by the official desktop/mobile clients, and existing plaintext
+folders cannot be converted to E2EE server-side. Each user must create an empty
+encrypted folder from a client, move/copy their files into it through that
+client, and verify the encrypted copies before removing the old plaintext
+folder. Server-generated previews are not available for E2EE folders; clients
+generate previews locally after decrypting. Old previews, trash, versions and
+backups containing plaintext must be purged only after the migration has been
+verified.
+
 ## Backups & Disaster Recovery
 
 Back up the Nextcloud data directory, the database, and the application config.
