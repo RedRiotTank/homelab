@@ -83,7 +83,7 @@ Every stack is a standalone Docker Compose project. Copy its `.env.example` to
 `.env`, adjust the values for your host, and run `docker compose up -d`. You can
 also deploy it through any orchestrator or deployment tool. No specific host
 layout is required; the paths in the examples are placeholders or documented
-defaults. See [`../docs/deployment.md`](../docs/deployment.md).
+defaults. See [`../README.md`](../README.md#resource-limits).
 
 ## Conventions Shared Across `core/` Stacks
 

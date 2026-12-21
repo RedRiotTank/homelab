@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entrypoint for the Phase 1 DR control plane.
+"""Entrypoint for the DR control plane.
 
 Runs three components in one small process:
 

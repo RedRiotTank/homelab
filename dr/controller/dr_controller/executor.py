@@ -1,4 +1,4 @@
-"""Local Phase 3 executor.
+"""Local DR executor.
 
 Runs on the active control-plane host (CrimsonServer in the real deployment).
 It claims jobs from the controller's loopback API and executes `drctl` with the

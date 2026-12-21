@@ -95,7 +95,7 @@ class Database:
 
     The controller is a single process with a handful of threads (API, bot,
     scheduler). A shared connection plus an RLock is sufficient and keeps the
-    Phase 1 deployment dependency-free.
+    deployment dependency-free.
     """
 
     def __init__(self, path: str):
@@ -113,7 +113,7 @@ class Database:
             self._conn.commit()
 
     def _migrate(self) -> None:
-        """Add Phase 3 columns to databases created by Phase 1/2."""
+        """Add newer columns to existing databases."""
         columns = {
             "staged_at": "TEXT",
             "cutover_at": "TEXT",

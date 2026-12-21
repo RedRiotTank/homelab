@@ -1,65 +1,66 @@
-# DR controller — Fase 1
+# DR controller
 
-Plano de control no destructivo para el sistema de Disaster Recovery. Incluye
-dos servicios en el mismo compose:
+Control plane for the Disaster Recovery system. The Compose stack contains two
+services:
 
-- `dr-controller`: API, SQLite, scheduler y métricas.
-- `dr-bot`: **el bot de infraestructura existente**, movido desde primary-node, con
-  todos los comandos actuales más los comandos DR.
+- `dr-controller`: API, SQLite state, scheduler, metrics and audit.
+- `dr-bot`: the unified infrastructure + DR Telegram bot. It is the only
+  process performing long polling with the Telegram token.
 
-El bot es el único proceso que hace long polling con el token de Telegram.
-`dr-controller` solo envía recordatorios; no hace `getUpdates`.
+`dr-controller` never mounts `docker.sock` and does not execute destructive work
+itself. Stages, cutover, rollback and recover are executed by `dr-executor` on
+the control-plane host through the local controller job API. The scheduler only
+sends reminders; it never starts a drill automatically.
 
-**No implementa** stage, cutover, parada de servicios, cambios de DNS, router,
-NPM ni rollback. Esas acciones pertenecen a fases posteriores.
-
-## Arquitectura
+## Architecture
 
 ```text
-edge-node
+control-plane candidate
 ├── dr-controller :8787
-│   ├── API /metrics
+│   ├── API + /metrics
 │   ├── SQLite /var/lib/dr/dr.db
-│   ├── scheduler de 2 meses
-│   └── notifier (solo envía recordatorios)
+│   ├── 2-month scheduler + state machine
+│   ├── notifier (reminders only)
+│   └── local executor job API (127.0.0.1:8788)
 │
-└── dr-bot
-    ├── mismo token/chat que el bot actual
-    ├── comandos existentes (/alerts, /containers, ...)
-    ├── comandos DR (/dr status, /dr plan, ...)
-    └── único proceso con getUpdates
+├── dr-bot
+│   ├── same Telegram token/chat as the infrastructure bot
+│   ├── infrastructure commands (/alerts, /containers, ...)
+│   ├── DR commands (/dr ...)
+│   └── only process with Telegram getUpdates
+│
+└── dr-executor (systemd, host process)
+    └── runs drctl stage/shadow/cutover/rollback and controls Docker/libvirt/SSH
 ```
 
-El bot apunta a primary-node por Tailscale para los comandos de solo lectura. Si
-primary-node está apagado durante el drill, esos comandos fallan de forma
-controlada; los comandos DR siguen funcionando porque viven en edge-node.
+The bot reads read-only infrastructure endpoints from `/opt/dr/config.yml`
+through `DR_GLOBAL_CONFIG` and `bot.endpoints_node`. If the primary/source node
+is powered off during a drill, read-only infrastructure commands fail in a
+controlled way while DR commands continue working because the control plane lives
+on another candidate.
 
-## Plano de control N-nodos
+## N-node control plane
 
-`/opt/dr/config.yml` define los candidatos y sus prioridades. `dr-controller` +
-`dr-bot` solo deben correr en uno. Antes de un drill:
+`/opt/dr/config.yml` defines ordered candidates, priorities, SSH details,
+state/secrets locations, API/health URLs and read-only endpoints per node.
+`dr-controller` and `dr-bot` must run on only one candidate at a time.
 
 ```bash
 cd /path/to/homelab
-python3 dr/handover/handover.py ensure --target-node <nodo>
-```
-
-Si el control está en el nodo objetivo, el script mueve la DB SQLite, para el
-poller antiguo, arranca el receptor y verifica `/healthz`. Después del rollback:
-
-```bash
+python3 dr/handover/handover.py ensure --target-node <node>
 python3 dr/handover/handover.py return-to-primary
 ```
 
-`edge-node` es prioridad 1 y `primary-node` prioridad 2. Los pasivos tienen el
-compose y los secretos preparados, pero los contenedores detenidos. Ver
-[`../handover/README.md`](../handover/README.md).
+`ensure --target-node <node>` moves the control plane away from the node that is
+about to be frozen when the control currently runs there; it also stops any
+orphan poller on the target as an anti-collision guard. Passives keep the repo,
+Compose file, built images and encrypted secrets ready with containers stopped.
+See [`../handover/README.md`](../handover/README.md).
 
-## 1. Reutilizar el bot actual (sin BotFather)
+## Reusing the existing Telegram bot (no BotFather bot needed)
 
-No se crea un bot nuevo. El token y el `chat_id` ya están en
-`~/alertmanager-telegram.local.yml` de primary-node. Se copian a
-edge-node cifrados con `age`:
+The bot token and `chat_id` already exist in the Alertmanager Telegram config on
+the source node. Copy them to the control-plane candidate encrypted with `age`:
 
 ```bash
 sudo apt-get update
@@ -69,45 +70,31 @@ sudo age-keygen -o /opt/dr/secrets/age.key
 sudo chmod 600 /opt/dr/secrets/age.key
 AGE_RECIPIENT="$(sudo age-keygen -y /opt/dr/secrets/age.key)"
 
-# Lee el YAML desde primary-node y guárdalo cifrado en control-node.
+# Read the YAML from the source node and encrypt it on the control node.
 ssh deploy@10.0.0.10 \
   'cat ~/alertmanager-telegram.local.yml' \
   | age -r "$AGE_RECIPIENT" -o /tmp/telegram-config.yml.age
 sudo mv /tmp/telegram-config.yml.age /opt/dr/secrets/telegram-config.yml.age
 sudo chmod 600 /opt/dr/secrets/telegram-config.yml.age
 
-# Token de API para el bot y para drctl/curl.
+# API token for drctl/curl and dr-bot.
 openssl rand -hex 32 | age -r "$AGE_RECIPIENT" -o /tmp/dr-api.token.age
 sudo mv /tmp/dr-api.token.age /opt/dr/secrets/dr-api.token.age
 sudo chmod 600 /opt/dr/secrets/dr-api.token.age
 ```
 
-El YAML cifrado contiene `bot_token` y `chat_id`. Lo leen `dr-controller` (para
-recordatorios) y `dr-bot` (para polling), descifrándolo en memoria.
+`dr-controller` and `dr-bot` decrypt the YAML in memory to obtain `bot_token`
+and `chat_id`; no plaintext copy is written inside the containers.
 
-## 2. Parar el bot antiguo antes de arrancar el nuevo
+## Single Telegram poller
 
-Telegram solo permite un `getUpdates` por token. Si arrancas `dr-bot` con el
-antiguo `alertmanager-telegram-bot` todavía activo, uno de los dos recibirá
-`409 Conflict`.
+Telegram allows one `getUpdates` consumer per token. Two pollers cause
+`409 Conflict` and unpredictable command delivery. Before starting `dr-bot`,
+stop and remove the former `alertmanager-telegram-bot` service from the
+monitoring stack, then deploy the monitoring stack without it. Alertmanager keeps
+sending alerts with the same `ALERTMANAGER_CONFIG_FILE`.
 
-```bash
-# En primary-node, desde el stack de monitoring desplegado.
-cd /opt/stacks/monitoring-stack-gpnc/core/monitoring-stack-gpnc
-docker compose stop alertmanager-telegram-bot
-docker ps --filter name=alertmanager-telegram-bot
-```
-
-Después despliega el monitoring actualizado (sin ese servicio) para eliminarlo:
-
-```bash
-docker compose up -d --remove-orphans
-```
-
-Alertmanager sigue enviando alertas con el mismo `ALERTMANAGER_CONFIG_FILE`; lo
-único que desaparece es el poller.
-
-## 3. Configurar y arrancar en edge-node
+## Configure and start
 
 ```bash
 cd /path/to/homelab/dr/controller
@@ -117,23 +104,28 @@ sudo chown deploy:deploy /opt/dr/controller.env
 $EDITOR /opt/dr/controller.env
 ```
 
-Valores importantes:
+Important values:
 
 ```dotenv
 DR_BIND_IP=100.64.0.11
+DR_PUBLISH_PORT=8787
+DR_LOCAL_BIND_IP=127.0.0.1
+DR_LOCAL_PUBLISH_PORT=8788
 DR_SECRETS_DIR=/opt/dr/secrets
 DR_AGE_IDENTITY_FILE=/opt/dr/secrets/age.key
 DR_GLOBAL_CONFIG=/opt/dr/config.yml
 DR_TELEGRAM_CONFIG_FILE=/opt/dr/secrets/telegram-config.yml.age
 TELEGRAM_CONFIG_FILE=/opt/dr/secrets/telegram-config.yml.age
 DR_API_TOKEN_FILE=/opt/dr/secrets/dr-api.token.age
-DR_ALLOWED_USER_IDS=123456789
-DR_DEFAULT_NODE=node-primary
+DR_ALLOWED_USER_IDS=<authorized-telegram-user-id>
+DR_DEFAULT_NODE=<node-id>
 DR_DEFAULT_TARGET=crimson-kvm
 ```
 
-El compose arranca `dr-controller` y `dr-bot`, ambos en la red `dr_internal`.
-Solo `dr-controller` publica `100.64.0.11:8787`; `dr-bot` no publica puertos.
+The Compose stack starts `dr-controller` and `dr-bot` on the `dr_internal`
+network. Only `dr-controller` publishes `DR_BIND_IP:8787` (LAN/Tailscale) and a
+loopback port `127.0.0.1:8788` for the local executor; `dr-bot` publishes no
+ports.
 
 ```bash
 docker compose --env-file /opt/dr/controller.env up -d --build
@@ -141,264 +133,91 @@ docker compose --env-file /opt/dr/controller.env ps
 docker compose --env-file /opt/dr/controller.env logs -f --tail=100
 ```
 
-### Nodo pasivo (primary-node)
+### Passive candidate
 
-En el candidato pasivo se usa el mismo repo y compose, cambiando
-`DR_BIND_IP=100.64.0.10`. Se construyen las imágenes y se dejan los contenedores
-detenidos:
+On a passive candidate use the same repo and Compose file with that node's
+`DR_BIND_IP`; build images and keep containers stopped:
 
 ```bash
 cd /path/to/homelab/dr/controller
-# /opt/dr/controller.env con DR_BIND_IP=100.64.0.10
+# /opt/dr/controller.env has DR_BIND_IP for this node
 docker compose --env-file /opt/dr/controller.env up -d --build
 docker compose --env-file /opt/dr/controller.env stop dr-bot dr-controller
 docker compose --env-file /opt/dr/controller.env ps
 ```
 
-Los secretos cifrados y la identidad age deben estar también en el pasivo. Ver
-[`../handover/README.md`](../handover/README.md).
-
-Comprueba:
+Encrypted secrets and the age identity must also exist on the passive candidate.
+With `restart: unless-stopped`, a manually stopped container does not start on
+Docker restart. Verify:
 
 ```bash
-curl http://100.64.0.11:8787/healthz
-curl http://100.64.0.11:8787/metrics | head
+curl http://<control-node>:8787/healthz
+curl http://<control-node>:8787/metrics | head
 docker logs dr-bot --tail=50
 ```
 
-## 4. Comandos del bot unificado
+## Bot commands
 
-Comandos existentes:
+Infrastructure commands:
 
 ```text
-/start
-/help
-/alerts
-/containers
-/backups
-/verify
-/silences
-/status
-/id
+/start /help /alerts /containers /backups /verify /silences /status /id
 ```
 
-Comandos DR:
+DR commands:
 
 ```text
-/dr
-/dr status
+/dr                              # help + buttons
+/dr status                       # countdown, state, active drill
 /dr plan [node] [profile] [target]
-/dr approve <id> <node>
-/dr_complete <id> <node> pass|fail
-/dr_cancel <id>
-/dr_snooze [days]
-/dr_history
+/dr approve <id> <node>          # approve and start staging
+/dr shadow <id> SHADOW           # parallel shadow validation
+/dr cutover <id> CUTOVER         # full cutover (second confirmation)
+/dr router <id> TARGET|SOURCE    # confirm manual DNAT change
+/dr check <id> <service> [pass|fail] [note]
+/dr pass <id> PASS
+/dr fail <id> FAIL [reason]
+/dr abort <id>
+/dr recover <id> RECOVER [reason]
+/dr logs <id>
+/dr complete <id> <node> pass|fail
+/dr cancel <id>
+/dr snooze [days]
+/dr history
 ```
 
-Notas:
+Legacy `/dr_*` aliases remain accepted for compatibility. `/dr plan` only creates
+an `AWAITING_APPROVAL` plan; nothing executes until explicit approval and typed
+node-name confirmation. `dr-bot` calls `dr-controller` on
+`http://dr-controller:8787` over the `dr_internal` network and requires the
+Telegram `user_id` to be listed in `DR_ALLOWED_USER_IDS`.
 
-- `/dr plan` solo crea un plan en `AWAITING_APPROVAL`; no ejecuta nada.
-- `/dr approve` exige el nombre exacto del nodo y solo cambia el estado a
-  `APPROVED`.
-- `/dr_complete ... pass` es un registro manual para probar el contador; no
-  ejecuta una recuperación.
-- Si no hay fecha de último drill (`DR_LAST_SUCCESSFUL_DRILL_AT` vacío), el
-  controlador arranca en estado vencido (`overdue`) para probar las alertas.
-- El botón `🗓 Plan DR` de Telegram crea un plan; no lo aprueba.
-
-## 5. Probar la API
+## API examples
 
 ```bash
 API_TOKEN="$(sudo age -d -i /opt/dr/secrets/age.key /opt/dr/secrets/dr-api.token.age)"
 
 curl -H "Authorization: Bearer $API_TOKEN" \
-  http://100.64.0.11:8787/api/v1/status
+  http://<control-node>:8787/api/v1/status
 
 curl -X POST \
   -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"node":"node-primary","profile":"drill-core","target":"crimson-kvm","requested_by":123456789}' \
-  http://100.64.0.11:8787/api/v1/drills
+  -d '{"node":"<node>","profile":"drill-core","target":"crimson-kvm","requested_by":123456789}' \
+  http://<control-node>:8787/api/v1/drills
 ```
 
-La aprobación siempre requiere `confirm` igual al nodo:
+Approval requires `confirm` equal to the node name:
 
 ```bash
 curl -X POST \
   -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"user_id":123456789,"confirm":"node-primary"}' \
-  http://100.64.0.11:8787/api/v1/drills/<id>/approve
+  -d '{"user_id":123456789,"confirm":"<node>"}' \
+  http://<control-node>:8787/api/v1/drills/<id>/approve
 ```
 
-## 6. Dependencias de lectura en primary-node
-
-El bot unificado necesita que estos servicios sean accesibles desde
-edge-node por Tailscale:
-
-| Servicio | URL para el bot | Cómo exponerlo |
-|---|---|---|
-| Alertmanager | `http://100.64.0.10:9093` | `ALERTMANAGER_PORT=100.64.0.10:9093` en monitoring. |
-| Prometheus | `http://100.64.0.10:9090` | `PROMETHEUS_PORT=100.64.0.10:9090` en monitoring. |
-| Backrest exporter | `http://100.64.0.10:9797/status` | Publicar `9797` en `100.64.0.10` en el stack de backrest. |
-| Backrest verify | `http://100.64.0.10:9798/status` | Publicar `9798` en `100.64.0.10` en el stack de backrest. |
-
-Si no quieres exponer esos puertos en Tailscale, puedes usar un proxy equivalente
-o un túnel SSH; el bot solo necesita HTTP de lectura. Durante el drill de
-primary-node esos endpoints no estarán disponibles, y es esperado.
-
-## 7. Prometheus y Grafana
-
-Prometheus en primary-node scrapea ambos candidatos (`100.64.0.11:8787` y
-`100.64.0.10:8787`); solo el activo responde. El job está en
-`core/monitoring-stack-gpnc/configs/prometheus/prometheus.yml` y el dashboard
-`backup-verification.json` incluye la sección **Disaster Recovery (DR)**.
-
-Métricas principales:
-
-- `dr_next_due_timestamp_seconds`
-- `dr_days_remaining`
-- `dr_state{state="..."}`
-- `dr_last_successful_drill_timestamp_seconds`
-- `dr_reminders_sent_total`
-- `dr_controller_up`
-
-El panel de enlaces usa `REPLACE_DR_BOT` como placeholder; cámbialo por el
-username real del bot existente en el dashboard.
-
-## 8. Tests
-
-```bash
-cd /path/to/homelab/dr/controller
-make test
-
-cd /path/to/homelab/dr/bot
-make test
-
-cd /path/to/homelab/dr/handover
-make test
-```
-
-Los tests verifican, entre otras cosas:
-
-- El scheduler nunca crea un drill.
-- Un plan solo nace de una llamada explícita.
-- La aprobación exige usuario autorizado y confirmación tipada.
-- La aprobación no avanza a `STAGING`, `CUTTING_OVER` ni `AWAITING_VALIDATION`.
-- Un `pass` manual resetea el contador; un `fail` no.
-- La API exige Bearer token y responde `401` sin él.
-
-## 9. Limitaciones de Fase 1
-
-- No hay ejecución de DR.
-- No hay target provisioning ni restore.
-- No hay cambios de router/DNS/NPM.
-- No hay rollback real.
-- La fecha de último drill se puede fijar con
-  `DR_LAST_SUCCESSFUL_DRILL_AT` o mediante un `/dr_complete ... pass` manual.
-
-## 10. Solución de problemas
-
-| Síntoma | Causa probable | Acción |
-|---|---|---|
-| `409 Conflict` en `dr-bot` | El bot antiguo sigue haciendo polling | Parar `alertmanager-telegram-bot` y redesplegar monitoring. |
-| `bot disabled` | Sin token/chat en el YAML cifrado | Revisar `TELEGRAM_CONFIG_FILE` y `DR_AGE_IDENTITY_FILE`. |
-| `401` en API | Falta Bearer token | Usar `Authorization: Bearer $API_TOKEN`. |
-| `age could not decrypt` | Identidad age incorrecta | Verificar `/opt/dr/secrets/age.key`. |
-| No hay recordatorios | Estado `idle` o `snoozed` | `/dr status`; revisar fechas. |
-| Prometheus no scrapea | `DR_BIND_IP` no es `100.64.0.11` | Revisar `/opt/dr/controller.env` y `docker compose --env-file /opt/dr/controller.env ps`. |
-| Comandos `/alerts` fallan | primary-node o Tailscale caídos | Es esperado durante el drill; los comandos DR siguen. |
-
-## Fase 2 — `drctl`
-
-El CLI vive en este directorio:
-
-```bash
-python3 dr/controller/drctl images export \
-  --manifest /opt/dr/images/manifest.yml \
-  --cache /opt/dr/images/cache \
-  --profile drill-core
-
-python3 dr/controller/drctl stage \
-  --node redserver \
-  --profile drill-core \
-  --target crimson-kvm \
-  --repo remote-primary \
-  --dry-run --cleanup
-```
-
-- `images export` guarda `docker save` en `/opt/dr/images/cache` y actualiza el
-  manifiesto local con SHA-256.
-- `stage --dry-run` genera el plan completo sin tocar origen, hipervisor ni VM.
-- `--cleanup` destruye la VM y restaura Jellyfin al terminar.
-- `--keep` deja la VM para encadenar el cutover de Fase 3.
-- `stage` real no se ejecuta desde el scheduler ni desde el bot; es explícito.
-
-### Detalles del primer staging real
-
-- El seed de cloud-init es una imagen FAT16 con etiqueta `CIDATA` montada como
-  disco virtio (`seed.img`). En este hipervisor, `ds-identify` no detectó el ISO
-  de `cloud-localds` montado como CD-ROM y cloud-init quedaba deshabilitado.
-  El ISO se sigue generando como artefacto de auditoría, pero no se usa para
-  arrancar.
-- La configuración de red del target no usa `set-name`; se hace `match` sobre
-  `en*` para que `systemd-networkd` aplique la IP estática en el primer arranque.
-- El montaje de un volumen Docker ya termina en `/_data`; el restaurador copia
-  el contenido directamente ahí (no añadir otro `/_data`).
-- El caché de imágenes incluye todas las imágenes de los stacks de
-  `drill-core` para que el staging funcione sin depender de Docker Hub/quay.
-- El informe incluye `phase_durations`, estado y duración de cada paso,
-  resultado de los smoke tests y el paso fallido si lo hubo.
-
-## Fase 3 — cutover, validación y rollback
-
-Estados nuevos: `STAGING`, `STAGED`, `SHADOW_STARTING`,
-`AWAITING_SHADOW_VALIDATION`, `SHADOW_CLEANING`, `CUTTING_OVER`,
-`AWAITING_ROUTER`, `VERIFYING_INGRESS`, `AWAITING_VALIDATION`, `ROLLING_BACK`,
-`AWAITING_ROUTER_BACK`, `VERIFYING_SOURCE`, `FAILED_SAFE`, `RECOVERING`,
-`RECOVERED`.
-
-Flujo Telegram unificado:
-
-```text
-/dr                              # ayuda + botones
-/dr status
-/dr plan [node] [profile] [target]
-/dr approve <id> <node>          # ejecuta stage --keep de verdad
-/dr shadow <id> SHADOW           # Shadow DR: validación en paralelo
-/dr cutover <id> CUTOVER         # corte completo (segunda confirmación)
-/dr router <id> TARGET|SOURCE    # confirmación manual del DNAT
-/dr check <id> <servicio> [pass|fail] [nota]
-/dr pass <id> PASS
-/dr fail <id> FAIL [motivo]
-/dr abort <id>
-/dr recover <id> RECOVER [motivo]
-/dr logs <id>
-```
-
-Los alias legacy `/dr_*` siguen disponibles.
-
-### Shadow DR
-
-`stage` (`STAGED`) puede seguir dos caminos independientes:
-
-- **Shadow DR** (`/dr shadow <id> SHADOW`): publica aliases
-  `dr-<service>.<zone>` en el NPM del target, regenera sus `.conf` de Nginx y
-  recarga OpenResty, añade rewrites DNS temporales en el AdGuard estable con
-  reglas de excepción para que `dr-*` resuelva solo a la IP del target, ajusta
-  solo URLs públicas `dr-*` en `.env` del target si el perfil lo indica y
-  ejecuta un smoke check de DNS exacto y `curl -kI https://...` antes de abrir
-  la validación humana. **No para RedServer, no arranca Tailscale en el target
-  y no toca router/DNAT.** Al hacer pass, fail, abort o expirar la ventana se
-  ejecuta `shadow_cleanup`: retira los rewrites y excepciones DNS, elimina los
-  aliases y `.conf` NPM, restaura los `.env`, destruye la VM y restaura los
-  servicios del hipervisor. RedServer permanece online.
-- **Cutover completo** (`/dr cutover <id> CUTOVER`): flujo existente con
-  freeze del origen, DNAT manual y rollback fail-safe.
-
-`drctl` añade `shadow-start` y `shadow-cleanup` con `--dry-run`.
-
-Endpoints internos del ejecutor:
+The executor API is available on loopback:
 
 ```text
 POST /api/v1/executor/claim
@@ -407,20 +226,141 @@ POST /api/v1/executor/jobs/<id>/event
 POST /api/v1/executor/jobs/<id>/finish
 ```
 
-`drctl` añade:
+`dr-controller` refuses to advance when `dr-executor` is offline
+(`dr_executor_online == 0`).
+
+## Read-only dependencies on the source/observability node
+
+The unified bot needs read-only HTTP access to these services from the
+control-plane candidate over the private/Tailscale network:
+
+| Service | Example URL | Exposure |
+| --- | --- | --- |
+| Alertmanager | `http://<source-tailnet-ip>:9093` | Bind monitoring port to the Tailnet IP. |
+| Prometheus | `http://<source-tailnet-ip>:9090` | Bind monitoring port to the Tailnet IP. |
+| Backrest exporter | `http://<source-tailnet-ip>:9797/status` | Set `BACKREST_EXPORTER_BIND`. |
+| Backrest verify | `http://<source-tailnet-ip>:9798/status` | Set `BACKREST_VERIFY_BIND`. |
+
+An equivalent read-only proxy or SSH tunnel can be used instead. During a
+primary/source drill these endpoints are unavailable by design; DR commands keep
+working.
+
+## Prometheus and Grafana
+
+Prometheus scrapes every control-plane candidate (`dr-controller` job on port
+`8787`); only the active candidate responds. `DRControllerDown` uses
+`max(up{job="dr-controller"})` so a passive candidate being down does not alert.
+
+Metrics include: `dr_next_due_timestamp_seconds`, `dr_days_remaining`,
+`dr_state{state="..."}`, `dr_active_drill`, `dr_drills_total{status}`,
+`dr_last_successful_drill_timestamp_seconds`, `dr_last_reminder_timestamp_seconds`,
+`dr_reminders_sent_total`, `dr_snoozed_until_timestamp_seconds`,
+`dr_validation_window_hours`, `dr_interval_months`, `dr_controller_up`,
+`dr_bot_enabled`, `dr_executor_online`.
+
+The Grafana dashboard `backup-verification` includes the DR section
+(countdown, state, last success and links to the bot/API); replace any
+`REPLACE_DR_BOT` placeholder with the real bot username. Do not embed long-lived
+tokens in dashboards.
+
+## `drctl`
+
+`drctl` is the idempotent orchestration CLI used by `dr-executor` and manually
+by operators:
 
 ```bash
-drctl cutover|rollback|start-source|verify-ingress|recover \
+python3 dr/controller/drctl images export \
+  --manifest /opt/dr/images/manifest.yml \
+  --cache /opt/dr/images/cache \
+  --profile drill-core
+
+python3 dr/controller/drctl stage \
+  --node <node> --profile drill-core --target crimson-kvm \
+  --repo remote-primary --dry-run --cleanup
+
+python3 dr/controller/drctl cutover|rollback|start-source|verify-ingress|recover \
   --node <node> --profile drill-core --target crimson-kvm \
   --drill-id <id> --dry-run
+
+python3 dr/controller/drctl shadow-start|shadow-cleanup \
+  --node <node> --drill-id <id> --dry-run
 ```
 
-Salvaguardas:
+- `images export` runs `docker save` into `/opt/dr/images/cache` and updates the
+  local manifest with SHA-256 and size.
+- `stage --dry-run` generates the complete plan without touching source,
+  hypervisor or VM.
+- `--cleanup` destroys the VM and restores hypervisor services on completion.
+- `--keep` leaves the VM in place for shadow validation or cutover.
+- `stage` and other mutating actions are never started by the scheduler or bot;
+  they require explicit operator execution through the controller/executor.
 
-- El rollback no destruye la VM ni arranca Jellyfin hasta `source_healthy`.
-- Si el origen no vuelve sano, se mantiene el target y se entra en
+Target provisioning notes:
+
+- Cloud-init seed is a FAT16 image labeled `CIDATA` attached as a virtio disk;
+  the `cloud-localds` ISO is kept only as an audit artifact because the
+  hypervisor's `ds-identify` did not detect it as a CD-ROM.
+- Target network config matches `en*` without `set-name` so
+  `systemd-networkd` applies the static address on first boot.
+- Docker volume restores copy directly into the volume's `_data` directory.
+- The image cache contains every image needed by the `drill-core` stacks so
+  staging does not depend on registry pulls.
+- Reports include phase durations, per-step status/duration, smoke-test results
+  and the failed step when applicable.
+
+### Shadow DR
+
+After a target is `STAGED`, shadow validation runs in parallel without stopping
+the source or changing the router:
+
+- Publishes `dr-<service>.<zone>` aliases in the target NPM, regenerates its
+  Nginx `.conf` files and reloads OpenResty.
+- Adds temporary AdGuard rewrites with exact exception rules so `dr-*` resolves
+  only to the target IP.
+- Adjusts only public `dr-*` URLs in target `.env` files when allowed by the
+  profile.
+- Runs exact DNS checks and `curl -kI https://...` smoke checks before opening
+  manual validation.
+- Does not stop `redserver`, does not start Tailscale on the target and does not
+  touch router/DNAT.
+- On pass/fail/abort/expiry, cleanup removes DNS rewrites/exceptions, NPM
+  aliases and `.conf` files, restores `.env`, destroys the VM and restores
+  hypervisor services. The source stays online.
+
+### Cutover safeguards
+
+- Rollback does not destroy the VM or start Jellyfin until `source_healthy`.
+- If the source does not recover, the target stays alive and the drill enters
   `FAILED_SAFE`.
-- El DNAT se confirma con comando tipado; timeout de 15 min → rollback.
-- AdGuard se actualiza con snapshot exacto y restauración atómica.
-- El target arranca con side effects bloqueados: sin schedules de Backrest,
-  sin Alertmanager ni DDNS hasta la secuencia de identidad.
+- Router DNAT is confirmed with a typed command; a 15-minute timeout triggers
+  rollback.
+- AdGuard rules are updated with an exact snapshot and atomic restore on failure.
+- The target starts with side effects blocked: no Backrest schedules, no
+  Alertmanager, no DDNS until the identity/cutover sequence.
+- `recover` is for a real disaster: no rollback and permanent DNS/router update.
+
+## Tests
+
+```bash
+cd /path/to/homelab/dr/controller && make test
+cd /path/to/homelab/dr/bot && make test
+cd /path/to/homelab/dr/handover && make test
+```
+
+Tests cover, among other things: the scheduler never creates a drill; plans only
+come from explicit calls; approval requires an authorized user and typed
+confirmation; the API requires a Bearer token and returns `401` without one; and
+manual `pass`/`fail` results update the counter correctly.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Action |
+| --- | --- | --- |
+| `409 Conflict` in `dr-bot` | Another bot is polling the same token | Stop the old `alertmanager-telegram-bot` or duplicate bot instance. |
+| `bot disabled` | Missing token/chat in encrypted YAML | Check `TELEGRAM_CONFIG_FILE` and `DR_AGE_IDENTITY_FILE`. |
+| `401` from API | Missing/invalid Bearer token | Use `Authorization: Bearer $API_TOKEN`. |
+| `age could not decrypt` | Wrong age identity | Verify `/opt/dr/secrets/age.key`. |
+| No reminders | State `idle` or snoozed | Check `/dr status` and dates. |
+| `dr_executor_online == 0` | Executor service stopped/stale | Check `dr-executor.service` and heartbeat. |
+| Prometheus does not scrape | Wrong `DR_BIND_IP`/port | Check `/opt/dr/controller.env` and container status. |
+| `/alerts` fails | Source node or Tailscale down | Expected during a source drill; DR commands still work. |

@@ -1,4 +1,4 @@
-# DR controller — Phase 1 (non-destructive control plane)
+# DR controller — control plane
 FROM python:3.12-slim
 
 RUN apt-get update \

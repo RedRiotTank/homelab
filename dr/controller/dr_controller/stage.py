@@ -1,4 +1,4 @@
-"""Phase 2 stage engine: restore a node into an isolated clean VM.
+"""Stage engine: restore a node into an isolated clean VM.
 
 This module is deliberately explicit about its plan. `--dry-run` produces the
 complete command plan without touching source, hypervisor or target. Actual

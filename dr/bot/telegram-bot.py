@@ -2,7 +2,7 @@
 """Telegram bot for homelab alerts and DR control.
 
 Runs permanently on edge-node. The existing read-only Alertmanager
-commands are kept, and the Phase 1 DR commands call the local dr-controller
+commands are kept, and the DR commands call the local dr-controller
 API. The same bot token/chat ID are reused from the existing Alertmanager
 configuration, optionally encrypted with age at rest.
 
@@ -783,7 +783,7 @@ def format_dr_status(data: dict) -> str:
         )
     lines.append(
         "\n<i>Shadow DR valida en paralelo sin detener RedServer. "
-        "Ningún drill empieza solo; cutover/recover exigen confirmación tipada.</i>"
+        "No drill starts automatically; cutover/recover require typed confirmation.</i>"
     )
     return "\n".join(lines)
 
@@ -799,7 +799,7 @@ def format_dr_plan(payload: dict) -> str:
         f"Status: <b>{escape(drill.get('status'))}</b>\n\n"
         f"Para aprobar y lanzar staging, escribe:\n"
         f"<code>/dr approve {escape(drill.get('id'))} {escape(drill.get('node'))}</code>\n\n"
-        "<i>La aprobación ejecuta staging aislado. Después podrás elegir "
+        "<i>Approval runs isolated staging. Afterwards you can choose "
         "<code>/dr shadow &lt;id&gt; SHADOW</code> (paralelo, sin parar RedServer) "
         "o <code>/dr cutover &lt;id&gt; CUTOVER</code> (corte completo).</i>"
     )
@@ -907,25 +907,25 @@ def dr_help_keyboard() -> str:
 def dr_help_text() -> str:
     return (
         "🧪 <b>DR commands</b>\n\n"
-        "/dr — esta ayuda con botones\n"
-        "/dr status — estado y cuenta atrás\n"
-        "/dr plan [node] [profile] [target] — crear plan\n"
-        "/dr approve &lt;id&gt; &lt;node&gt; — aprobar y lanzar staging\n"
-        "/dr shadow &lt;id&gt; SHADOW — validar en paralelo (sin parar RedServer)\n"
-        "/dr cutover &lt;id&gt; CUTOVER — corte completo\n"
-        "/dr router &lt;id&gt; TARGET|SOURCE — confirmar DNAT manual\n"
-        "/dr check &lt;id&gt; &lt;service&gt; [pass|fail] [nota] — checklist\n"
-        "/dr pass &lt;id&gt; PASS — validación completa\n"
-        "/dr fail &lt;id&gt; FAIL — fallo; cleanup shadow o rollback\n"
-        "/dr abort &lt;id&gt; — abortar y limpiar/revertir\n"
-        "/dr recover &lt;id&gt; RECOVER [motivo] — catástrofe real\n"
-        "/dr logs &lt;id&gt; — eventos del drill\n"
-        "/dr cancel &lt;id&gt; — cancelar plan pendiente\n"
-        "/dr snooze [days] — silenciar recordatorios\n"
-        "/dr history — planes recientes\n"
-        "/dr complete &lt;id&gt; &lt;node&gt; pass|fail — resultado manual\n\n"
-        "<i>Shadow DR nunca para RedServer ni toca Tailscale/router. "
-        "El cutover completo sigue siendo una acción separada.</i>"
+        "/dr — this help with buttons\n"
+        "/dr status — state and countdown\n"
+        "/dr plan [node] [profile] [target] — create a plan\n"
+        "/dr approve &lt;id&gt; &lt;node&gt; — approve and start staging\n"
+        "/dr shadow &lt;id&gt; SHADOW — parallel validation (without stopping RedServer)\n"
+        "/dr cutover &lt;id&gt; CUTOVER — full cutover\n"
+        "/dr router &lt;id&gt; TARGET|SOURCE — confirm manual DNAT\n"
+        "/dr check &lt;id&gt; &lt;service&gt; [pass|fail] [note] — checklist\n"
+        "/dr pass &lt;id&gt; PASS — full validation\n"
+        "/dr fail &lt;id&gt; FAIL — failure; shadow cleanup or rollback\n"
+        "/dr abort &lt;id&gt; — abort and clean up/roll back\n"
+        "/dr recover &lt;id&gt; RECOVER [reason] — real disaster\n"
+        "/dr logs &lt;id&gt; — drill events\n"
+        "/dr cancel &lt;id&gt; — cancel pending plan\n"
+        "/dr snooze [days] — snooze reminders\n"
+        "/dr history — recent plans\n"
+        "/dr complete &lt;id&gt; &lt;node&gt; pass|fail — manual result\n\n"
+        "<i>Shadow DR never stops RedServer or touches Tailscale/router. "
+        "Full cutover remains a separate action.</i>"
     )
 
 
@@ -1004,7 +1004,7 @@ def handle_dr_command(
             send(
                 chat_id,
                 f"⏳ Staging encolado para <code>{escape(drill.get('id'))}</code>.\n"
-                "Cuando termine podrás usar <code>/dr shadow &lt;id&gt; SHADOW</code> "
+                "When it finishes you can use <code>/dr shadow &lt;id&gt; SHADOW</code> "
                 "o <code>/dr cutover &lt;id&gt; CUTOVER</code>.",
             )
             return True
@@ -1055,7 +1055,7 @@ def handle_dr_command(
             drill = payload.get("drill") or payload
             send(
                 chat_id,
-                f"🛣️ Confirmación DNAT registrada: <b>{escape(args[1].upper())}</b>.",
+                f"🛣️ DNAT confirmation recorded: <b>{escape(args[1].upper())}</b>.",
             )
             return True
         if subcommand == "check":
@@ -1141,7 +1141,7 @@ def handle_dr_command(
                 f"/api/v1/drills/{args[0]}/recover",
                 {"user_id": user_id, "confirm": args[1], "reason": reason},
             )
-            send(chat_id, "🚨 Modo RECOVER activado. El target queda como producción.")
+            send(chat_id, "🚨 RECOVER mode activated. The target is now production.")
             return True
         if subcommand == "logs":
             if not args:
@@ -1249,24 +1249,24 @@ def handle_command(chat_id: int, text: str, user_id: int | None = None) -> None:
             "📊 /status — Alertmanager version and uptime\n"
             "🆔 /id — this chat ID\n\n"
             "🧪 <b>DR</b>\n"
-            "/dr — ayuda DR y botones\n"
+            "/dr — DR help and buttons\n"
             "/dr status — countdown and current state\n"
             "/dr plan [node] [profile] [target] — create a plan (no execution)\n"
-            "/dr approve &lt;id&gt; &lt;node&gt; — aprobar y lanzar staging\n"
-            "/dr shadow &lt;id&gt; SHADOW — validar en paralelo sin parar RedServer\n"
-            "/dr cutover &lt;id&gt; CUTOVER — corte completo\n"
-            "/dr router &lt;id&gt; TARGET|SOURCE — confirmar DNAT manual\n"
+            "/dr approve &lt;id&gt; &lt;node&gt; — approve and start staging\n"
+            "/dr shadow &lt;id&gt; SHADOW — parallel validation without stopping RedServer\n"
+            "/dr cutover &lt;id&gt; CUTOVER — full cutover\n"
+            "/dr router &lt;id&gt; TARGET|SOURCE — confirm manual DNAT\n"
             "/dr check &lt;id&gt; &lt;svc&gt; [pass|fail] — checklist\n"
-            "/dr pass &lt;id&gt; PASS — validación completa\n"
-            "/dr fail &lt;id&gt; FAIL — fallo y cleanup/rollback\n"
-            "/dr abort &lt;id&gt; — abortar y limpiar/revertir\n"
-            "/dr recover &lt;id&gt; RECOVER motivo — catástrofe real\n"
-            "/dr logs &lt;id&gt; — eventos del drill\n"
-            "/dr cancel &lt;id&gt; — cancelar plan pendiente\n"
+            "/dr pass &lt;id&gt; PASS — full validation\n"
+            "/dr fail &lt;id&gt; FAIL — failure and cleanup/rollback\n"
+            "/dr abort &lt;id&gt; — abort and clean up/roll back\n"
+            "/dr recover &lt;id&gt; RECOVER reason — real disaster\n"
+            "/dr logs &lt;id&gt; — drill events\n"
+            "/dr cancel &lt;id&gt; — cancel pending plan\n"
             "/dr snooze [days] — snooze reminders\n"
             "/dr history — recent DR plans\n\n"
-            "<i>Ningún drill empieza solo. Shadow no detiene RedServer; "
-            "cutover/recover exigen confirmación tipada.</i>",
+            "<i>No drill starts automatically. Shadow does not stop RedServer; "
+            "cutover/recover require typed confirmation.</i>",
         )
     elif handle_dr_command(chat_id, command, args, user_id):
         return
@@ -1386,7 +1386,7 @@ def handle_callback(callback: dict) -> None:
         elif kind == "recover":
             send(
                 chat_id,
-                f"Modo catástrofe. Confirma con:\n"
+                f"Disaster mode. Confirm with:\n"
                 f"<code>/dr recover {escape(drill_id)} RECOVER motivo</code>",
                 with_keyboard=False,
             )

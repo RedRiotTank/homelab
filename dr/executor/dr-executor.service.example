@@ -1,5 +1,5 @@
 [Unit]
-Description=DR Phase 3 local executor
+Description=DR local executor
 After=network-online.target docker.service
 Wants=network-online.target
 

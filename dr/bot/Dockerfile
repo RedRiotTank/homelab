@@ -1,4 +1,4 @@
-# Unified homelab Telegram bot: existing alerts commands + Phase 1 DR commands.
+# Unified homelab Telegram bot: existing alert commands + DR commands.
 FROM python:3.12-slim
 
 RUN apt-get update \

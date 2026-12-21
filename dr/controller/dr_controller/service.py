@@ -1,6 +1,6 @@
 """Application service: drill lifecycle, approvals, status and metrics.
 
-Important Phase 1 invariant: nothing in this module starts a target, stops a
+Important invariant: nothing in this module starts a target, stops a
 source, changes DNS or touches ingress. A plan is only created by an explicit
 operator/API call, and an approval only changes the recorded state. Destructive
 actions are deliberately absent until later phases.
@@ -406,13 +406,13 @@ class DrService:
         self._notify(
             f"⏳ <b>Staging iniciado</b>\n"
             f"Drill: <code>{drill_id}</code>\n"
-            f"Nodo: <b>{drill['node']}</b> · Target: <b>{drill['target']}</b>\n"
-            "La VM se restaurará con <code>drctl stage --keep</code>."
+            f"Node: <b>{drill['node']}</b> · Target: <b>{drill['target']}</b>\n"
+            "The VM will be restored with <code>drctl stage --keep</code>."
         )
         return updated  # type: ignore[return-value]
 
     # ------------------------------------------------------------------
-    # Phase 3: cutover, validation, rollback, recover
+    # Cutover, validation, rollback and recover
     # ------------------------------------------------------------------
     def _job_payload(self, drill: dict[str, Any]) -> dict[str, Any]:
         metadata = self._metadata(drill)
@@ -467,7 +467,7 @@ class DrService:
         )
         self._notify(
             f"✂️ <b>Cutover iniciado</b>\nDrill: <code>{drill_id}</code>\n"
-            "Congelando origen, activando target y preparando DNS/router."
+            "Freezing source, activating target and preparing DNS/router."
         )
         return updated
 
@@ -531,8 +531,8 @@ class DrService:
         self._notify(
             f"🧪 <b>Shadow DR iniciado</b>\n"
             f"Drill: <code>{drill_id}</code>\n"
-            "RedServer sigue online; sin Tailscale en target y sin tocar router/DNAT. "
-            "Se publicarán alias <code>dr-*</code> y DNS temporal."
+            "RedServer stays online; no Tailscale on target and router/DNAT untouched. "
+            "Temporary <code>dr-*</code> aliases and DNS will be published."
         )
         return updated  # type: ignore[return-value]
 
@@ -578,7 +578,7 @@ class DrService:
             f"🧹 <b>Shadow cleanup iniciado</b>\n"
             f"Drill: <code>{drill_id}</code>\n"
             f"Resultado: <b>{result}</b>\n"
-            "Se retiran los DNS dr-* y alias NPM; RedServer permanece online."
+            "The dr-* DNS and NPM aliases are removed; RedServer remains online."
         )
         return updated  # type: ignore[return-value]
 
@@ -713,7 +713,7 @@ class DrService:
         self._notify(
             f"🛑 <b>Rollback iniciado</b>\nDrill: <code>{drill_id}</code>\n"
             f"Resultado: <b>{result}</b>\n"
-            "Se revertirá DNS/router y se comprobará RedServer antes de destruir la VM."
+            "DNS/router will be reverted and RedServer checked before destroying the VM."
         )
         return updated
 
@@ -857,7 +857,7 @@ class DrService:
         )
         self._notify(
             f"🚨 <b>Modo RECOVER</b>\nDrill: <code>{drill_id}</code>\n"
-            "No se revertirá a RedServer. El target queda como producción."
+            "RedServer will not be restored. The target becomes production."
         )
         return updated
 
@@ -918,7 +918,7 @@ class DrService:
                     f"❌ <b>{html.escape(action)} FAILED</b>\n"
                     f"Drill: <code>{html.escape(drill_id)}</code>\n"
                     + (
-                        f"Paso: <code>{html.escape(failed_step)}</code>\n"
+                        f"Step: <code>{html.escape(failed_step)}</code>\n"
                         if failed_step
                         else ""
                     )
@@ -952,9 +952,9 @@ class DrService:
                 drill_id, "STAGED", now, staged_at=now.isoformat()
             )
             self._notify(
-                f"✅ <b>Staging completado</b>\nDrill: <code>{drill_id}</code>\n"
-                "Target restaurado y smoke tests OK.\n\n"
-                f"🧪 Shadow DR (sin parar RedServer):\n"
+                f"✅ <b>Staging completed</b>\nDrill: <code>{drill_id}</code>\n"
+                "Target restored and smoke tests OK.\n\n"
+                f"🧪 Shadow DR (without stopping RedServer):\n"
                 f"<code>/dr shadow {drill_id} SHADOW</code>\n\n"
                 f"✂️ Cutover completo (opcional):\n"
                 f"<code>/dr cutover {drill_id} CUTOVER</code>",
@@ -966,7 +966,7 @@ class DrService:
                                 "callback_data": f"dr:shadow:{drill_id}",
                             },
                             {
-                                "text": "✂️ Preparar cutover",
+                                "text": "✂️ Prepare cutover",
                                 "callback_data": f"dr:cutover:{drill_id}",
                             },
                         ]
@@ -1015,7 +1015,7 @@ class DrService:
             self._notify(
                 f"🏁 <b>Shadow DR completado</b>\n"
                 f"Resultado: <b>{html.escape(result_value)}</b>\n"
-                "RedServer nunca se detuvo; alias dr-* y DNS temporal retirados."
+                "RedServer was never stopped; dr-* aliases and temporary DNS removed."
             )
             return updated  # type: ignore[return-value]
         if action == "cutover":
@@ -1031,9 +1031,9 @@ class DrService:
             )
             self._notify(
                 f"🛣️ <b>Cambia el DNAT del router</b>\n"
-                f"Puertos 80/443 → target.\n"
-                f"Cuando esté hecho:\n<code>/dr router {drill_id} TARGET</code>\n\n"
-                f"Timeout: {self.config.router_confirm_timeout_minutes} min → rollback automático.",
+                f"Ports 80/443 → target.\n"
+                f"When done:\n<code>/dr router {drill_id} TARGET</code>\n\n"
+                f"Timeout: {self.config.router_confirm_timeout_minutes} min → automatic rollback.",
                 {
                     "inline_keyboard": [
                         [
@@ -1087,8 +1087,8 @@ class DrService:
                 router_direction="SOURCE",
             )
             self._notify(
-                f"🛣️ <b>Devuelve el DNAT a RedServer</b>\n"
-                f"Cuando esté hecho:\n<code>/dr router {drill_id} SOURCE</code>",
+                f"🛣️ <b>Return DNAT to RedServer</b>\n"
+                f"When done:\n<code>/dr router {drill_id} SOURCE</code>",
                 {
                     "inline_keyboard": [
                         [
@@ -1109,7 +1109,7 @@ class DrService:
                 )
                 self._notify(
                     f"🚨 <b>FAILED_SAFE</b>\nDrill: <code>{drill_id}</code>\n"
-                    "RedServer no está sano. Target y VM se conservan."
+                    "RedServer is not healthy. Target and VM are kept."
                 )
                 return updated
             result_value = str(drill.get("result") or "fail")
@@ -1129,7 +1129,7 @@ class DrService:
             self._notify(
                 f"🏁 <b>Drill completado</b>\n"
                 f"Resultado: <b>{result_value}</b>\n"
-                f"RedServer sano y servicio restaurado."
+                f"RedServer healthy and service restored."
             )
             return updated  # type: ignore[return-value]
         if action == "recover":
@@ -1137,7 +1137,7 @@ class DrService:
                 drill_id, "RECOVERED", now, completed_at=now.isoformat()
             )
             self._notify(
-                f"🚨 <b>Recuperación completada</b>\nDrill: <code>{drill_id}</code>"
+                f"🚨 <b>Recovery completed</b>\nDrill: <code>{drill_id}</code>"
             )
             return updated
         raise ConflictError(f"unsupported action {action}")
@@ -1151,9 +1151,9 @@ class DrService:
         shadow: bool = False,
     ) -> None:
         title = (
-            "🧪 <b>Validación humana Shadow DR</b>"
+            "🧪 <b>Shadow DR manual validation</b>"
             if shadow
-            else "🧪 <b>Validación humana</b>"
+            else "🧪 <b>Manual validation</b>"
         )
         lines = [
             f"{title} · <code>{drill_id}</code>",
@@ -1176,7 +1176,7 @@ class DrService:
             f"<code>/dr check {drill_id} &lt;servicio&gt; pass|fail</code>."
         )
         if shadow:
-            lines.append("RedServer sigue online; no hay cambio de router.")
+            lines.append("RedServer stays online; no router change.")
         self._notify(
             "\n".join(lines),
             {
@@ -1251,8 +1251,8 @@ class DrService:
                         reason="router rollback confirmation timeout",
                     )
                     self._notify(
-                        f"🚨 <b>FAILED_SAFE</b>\nNo se confirmó el DNAT de vuelta. "
-                        "RedServer no se arranca y la VM se conserva."
+                        f"🚨 <b>FAILED_SAFE</b>\nReturn DNAT was not confirmed. "
+                        "RedServer is not started and the VM is kept."
                     )
                     events.append("router_back_timeout_failed_safe")
         elif status == "AWAITING_SHADOW_VALIDATION":
@@ -1336,7 +1336,7 @@ class DrService:
         result: str,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """Record a manual result for the Phase 1 countdown test.
+        """Record a manual result for the countdown test.
 
         This does not run any recovery. A pass resets the 2-month countdown; a
         failure keeps the existing countdown and is recorded.
@@ -1367,7 +1367,7 @@ class DrService:
             drill_id=drill_id,
             kind=f"completed_{result}",
             message=(
-                f"Manual Phase 1 result recorded: {result}. "
+                f"Manual result recorded: {result}. "
                 "No recovery action was performed."
             ),
             now=now,

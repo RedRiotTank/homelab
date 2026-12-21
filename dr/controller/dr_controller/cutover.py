@@ -1,4 +1,4 @@
-"""Guided Phase 3 cutover, rollback and recovery planning/execution."""
+"""Guided cutover, rollback and recovery planning/execution."""
 
 from __future__ import annotations
 

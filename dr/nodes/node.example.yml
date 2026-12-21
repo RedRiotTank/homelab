@@ -13,8 +13,6 @@ metadata:
   display_name: Node Primary
   role: primary
   enabled: true
-  phase: "1-4"
-  reviewed_at: "2026-01-01"
   description: "Primary node profile template."
 
 spec:
@@ -55,7 +53,6 @@ spec:
         description: "Pre-created VM on a KVM hypervisor, reachable by SSH."
         provider: precreated-vm
         provisioner: manual-ssh
-        phase: 1
         hypervisor:
           host: node-hypervisor
           lan_ip: 10.0.0.20
@@ -101,7 +98,6 @@ spec:
         description: "Any clean VM reachable by SSH."
         provider: external
         provisioner: external
-        phase: 1
         ssh:
           host: "${DR_TARGET_HOST}"
           user: "${DR_TARGET_USER:-deploy}"
@@ -379,9 +375,9 @@ spec:
       - ddns-external
       - komodo-deploy
 
-  # Shadow DR (Fase 4): validación en paralelo sin parar el origen ni tocar
-  # Tailscale/router. Los alias dr-<service>.<zone> usan un solo prefijo para
-  # que los cubra el certificado wildcard *.<zone>.
+  # Shadow DR: parallel validation without stopping the source or touching
+  # Tailscale/router. The dr-<service>.<zone> aliases share one prefix so the
+  # wildcard certificate *.<zone> covers them.
   shadow:
     zone: example.com
     prefix: dr-

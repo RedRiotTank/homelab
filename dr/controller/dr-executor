@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrapper for the Phase 3 local executor."""
+"""Wrapper for the local DR executor."""
 from __future__ import annotations
 
 import os

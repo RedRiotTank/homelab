@@ -1,4 +1,4 @@
-"""`drctl` command line: image export/load and Phase 2 staging."""
+"""`drctl` command line: image export/load and stage orchestration."""
 
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     stage.set_defaults(func=_cmd_stage)
 
     for kind in ("cutover", "rollback", "start-source", "verify-ingress", "recover"):
-        command = sub.add_parser(kind, help=f"Phase 3 {kind} plan/execution")
+        command = sub.add_parser(kind, help=f"{kind} plan/execution")
         command.add_argument("--node", required=True)
         command.add_argument("--profile", default="drill-core")
         command.add_argument("--target", default="crimson-kvm")

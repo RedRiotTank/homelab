@@ -1318,7 +1318,7 @@
       "id": 20,
       "options": {
         "mode": "markdown",
-        "content": "### DR control\n[Open the unified Telegram bot](https://t.me/RedRiotServerInfraBot?start=dr_status)\n\n- The 2-month timer **never starts a drill automatically**.\n- Controller endpoints are resolved from the local `/opt/dr/config.yml`; use Prometheus `/targets` for health.\n\nPhase 1 is non-destructive: no stage, cutover, DNS change or rollback is triggered from this dashboard."
+        "content": "### DR control\n[Open the unified Telegram bot](https://t.me/RedRiotServerInfraBot?start=dr_status)\n\n- The 2-month timer **never starts a drill automatically**.\n- Controller endpoints are resolved from the local `/opt/dr/config.yml`; use Prometheus `/targets` for health.\n\nThe timer never starts a drill automatically; destructive actions are explicit and executed by the local dr-executor."
       },
       "title": "DR controls and links",
       "type": "text"

@@ -1,20 +1,22 @@
-# dr-executor — ejecutor local de Fase 3
+# dr-executor — local executor
 
-`dr-executor` corre en el host del plano de control activo (CrimsonServer en el
-despliegue real), como usuario `deployer` y bajo systemd. Es el único proceso
-con permisos para ejecutar `drctl stage/cutover/rollback` y tocar Docker,
-libvirt y SSH. El contenedor `dr-controller` nunca monta `docker.sock`.
+`dr-executor` runs on the host of the active control plane as the deployment
+user under systemd. It is the process with permission to run `drctl
+stage/shadow/cutover/rollback` and interact with Docker, libvirt and SSH. The
+`dr-controller` container never mounts `docker.sock`.
 
-## Flujo
+## Flow
 
-1. El controlador crea un job en SQLite al aprobar/cutover/rollback.
-2. El ejecutor reclama el job por la API local `127.0.0.1:8788`.
-3. Ejecuta `drctl` con el repo real y escribe logs en
+1. The controller creates a job in SQLite when an action is approved,
+   scheduled, cut over or rolled back.
+2. The executor claims the job through the local API `127.0.0.1:8788`.
+3. It runs `drctl` against the real repository and writes logs under
    `/opt/dr/reports/executor/`.
-4. Devuelve resultado/errores al controlador, que aplica la transición.
-5. Si el ejecutor no está online, el controlador no permite avanzar.
+4. It returns results/errors to the controller, which applies the state
+   transition.
+5. If the executor heartbeat is stale/offline, the controller refuses to advance.
 
-## Instalación (plantilla)
+## Installation template
 
 ```bash
 install -m 600 dr/executor/dr-executor.env.example /opt/dr/executor.env
@@ -24,7 +26,7 @@ systemctl daemon-reload
 systemctl enable --now dr-executor
 ```
 
-Variables principales:
+Main variables:
 
 ```text
 DR_REPO_DIR=/home/deployer/homelab
@@ -36,5 +38,5 @@ DR_EXECUTOR_LOG_DIR=/opt/dr/reports/executor
 DR_EXECUTOR_LOCK=/opt/dr/state/executor.lock
 ```
 
-El token se descifra con `age`; si el host no tiene el binario, se usa el
-contenedor `dr-controller` (que sí lo incluye) para descifrarlo.
+The token is decrypted with `age`; if the host does not have the `age` binary,
+the `dr-controller` container (which includes it) is used to decrypt it.

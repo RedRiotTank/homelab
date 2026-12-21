@@ -1,114 +1,117 @@
-# Handover del plano de control
+# Control-plane handover
 
-Mueve `dr-controller` + `dr-bot` entre los candidatos de
-[`../config.example.yml`](../config.example.yml) sin que dos procesos hagan `getUpdates` con el
-mismo token.
+Moves `dr-controller` and `dr-bot` between the candidates defined in
+[`../config.example.yml`](../config.example.yml) without letting two processes
+call `getUpdates` with the same Telegram token.
 
-## Regla anti-colisión
+## Anti-collision rule
 
-- El plano de control corre en el candidato sano de **menor `priority`**.
-- Antes de un drill, `ensure --target-node <nodo>` comprueba si el control está
-  en el nodo objetivo:
-  - si **no** está, no hace nada; si detecta un poller huérfano en el objetivo,
-    lo para como guardia anti-colisión;
-  - si **sí** está, elige el siguiente candidato sano y hace handover.
-- Después del rollback, `return-to-primary` devuelve el control al candidato de
-  máxima prioridad si está disponible.
+- The control plane runs on the healthy candidate with the **lowest `priority`**
+  value.
+- Before a drill, `ensure --target-node <node>` checks whether control is on the
+  target node:
+  - if not, it does nothing; if it detects an orphan poller on the target, it
+    stops it as an anti-collision guard;
+  - if control is on the target, it selects the next healthy candidate and
+    performs handover.
+- After rollback, `return-to-primary` returns control to the highest-priority
+  available candidate.
 
-## Secuencia de handover
+## Handover sequence
 
-1. Detiene preventivamente cualquier `dr-bot`/`dr-controller` que pudiera estar
-   corriendo en el receptor (anti-colisión).
-2. Snapshot consistente de SQLite en el nodo activo (`sqlite3.backup`).
-3. Copia del snapshot y de los secretos cifrados al receptor.
-4. `docker compose --env-file /opt/dr/controller.env stop dr-bot dr-controller` en el origen.
-5. Instala la DB en el volumen `dr_state` del receptor.
-6. `docker compose up -d dr-controller dr-bot` en el receptor.
-7. Verifica `/healthz`; si falla, para el receptor y vuelve a arrancar el origen.
+1. Preventively stop any `dr-bot`/`dr-controller` that could be running on the
+   receiver (anti-collision).
+2. Take a consistent SQLite snapshot on the active node (`sqlite3.backup`).
+3. Copy the snapshot and encrypted secrets to the receiver.
+4. Run `docker compose --env-file /opt/dr/controller.env stop dr-bot dr-controller`
+   on the source.
+5. Install the database into the receiver's `dr_state` volume.
+6. Run `docker compose up -d dr-controller dr-bot` on the receiver.
+7. Verify `/healthz`; if it fails, stop the receiver and restart the source.
 
-## Uso
+## Usage
 
-En un candidato con el repo y PyYAML:
+From a candidate with the repo and PyYAML installed:
 
 ```bash
 sudo apt-get install -y python3-yaml
-# o: python3 -m pip install -r dr/handover/requirements.txt
-# Si no hay pip/sudo, el script también carga PyYAML desde /opt/dr/pylib.
+# or: python3 -m pip install -r dr/handover/requirements.txt
+# Without pip/sudo, the script can load PyYAML from /opt/dr/pylib.
 
 cd /path/to/homelab
 
-# Estado actual
+# Current status
 python3 dr/handover/handover.py status
 
-# Antes de simular un drill de node-secondary:
-python3 dr/handover/handover.py ensure --target-node node-secondary
+# Before simulating a drill of a candidate node
+python3 dr/handover/handover.py ensure --target-node <node-id>
 
-# Después del rollback del drill:
+# After drill rollback
 python3 dr/handover/handover.py return-to-primary
 
-# Handover explícito
-python3 dr/handover/handover.py handover --from node-secondary --to node-primary
+# Explicit handover
+python3 dr/handover/handover.py handover --from <node-a> --to <node-b>
 
-# Simulación sin comandos remotos
-python3 dr/handover/handover.py --dry-run ensure --target-node node-secondary
+# Simulation without remote commands
+python3 dr/handover/handover.py --dry-run ensure --target-node <node-id>
 ```
 
-## Preparar un candidato pasivo
+## Preparing a passive candidate
 
-Para el despliegue inicial se puede usar **una identidad age compartida** entre
-los candidatos (más simple). Cada nodo debe tener:
+The initial deployment may use a **shared age identity** between candidates for
+simplicity. Each node must have:
 
 ```bash
 sudo install -d -m 700 /opt/dr/secrets
-# Copia /opt/dr/secrets/age.key desde el nodo activo (0600) o usa una identidad
-# age propia y re-cifra los secretos para ambos destinatarios.
+# Copy /opt/dr/secrets/age.key from the active node (0600) or use a separate
+# age identity and re-encrypt secrets for both recipients.
 ```
 
-Además:
+Also ensure:
 
-- Repo actualizado en `/path/to/homelab`.
-- `/opt/dr/controller.env` con `DR_BIND_IP` de ese nodo y las mismas rutas de secretos/config global.
-- Imágenes construidas:
+- Updated repo checkout at `/path/to/homelab`.
+- `/opt/dr/controller.env` with that node's `DR_BIND_IP` and the same
+  secrets/global-config paths.
+- Built images:
 
   ```bash
   cd /path/to/homelab/dr/controller
   docker compose --env-file /opt/dr/controller.env build
   ```
 
-- Contenedores preparados pero detenidos:
+- Containers prepared but stopped:
 
   ```bash
-  docker compose up -d
+  docker compose --env-file /opt/dr/controller.env up -d
   docker compose --env-file /opt/dr/controller.env stop dr-bot dr-controller
   docker compose --env-file /opt/dr/controller.env ps
   ```
 
-Con `restart: unless-stopped`, un contenedor detenido manualmente no vuelve a
-arrancar tras reiniciar Docker. Verifica que `dr-bot` no está activo antes de
-seguir.
+With `restart: unless-stopped`, a manually stopped container does not restart
+after Docker restarts. Verify `dr-bot` is not active before proceeding.
 
-## Requisitos
+## Requirements
 
-- SSH sin contraseña entre candidatos con las claves de
+- Passwordless SSH between candidates using keys configured in
   `control_plane.candidates[*].ssh.identity_file`.
-- Docker y Docker Compose en ambos.
-- Imagen `dr-controller:local` construida en ambos.
-- Compose y secretos cifrados preparados en ambos.
-- `/opt/dr/config.yml` con la lista de candidatos y sus `health_url`.
-- `PyYAML` en el host que ejecuta el script.
+- Docker and Docker Compose on both nodes.
+- `dr-controller:local` image built on both nodes.
+- Compose and encrypted secrets prepared on both nodes.
+- `/opt/dr/config.yml` with the candidate list and health URLs.
+- PyYAML on the host running the script.
 
-## Integración con el plan de drill
+## Integration with the drill plan
 
-El orquestador de Fase 2/3 debe llamar a `ensure --target-node <nodo>` **antes**
-de congelar el origen. Después del rollback debe llamar a `return-to-primary`.
-Hasta que esa integración exista, el handover es un paso explícito del runbook.
+The drill workflow must call `ensure --target-node <node>` **before** freezing
+the source and `return-to-primary` after rollback. Handover is an explicit step
+in the DR runbook.
 
-## Limitaciones
+## Limitations
 
-- El handover no crea nodos ni provisiona secretos; asume que cada candidato
-  tiene el repo, compose, imágenes y secretos cifrados.
-- No sincroniza informes o logs; solo la DB de estado y los secretos indicados.
-- Si el origen está caído, el handover solo puede mover el control si hay un
-  candidato con una DB válida; no recupera un estado perdido.
-- Si dos controladores llegan a estar activos, Telegram devolverá `409`.
-  `status` avisa cuando detecta más de un `/healthz` activo.
+- Handover does not create nodes or provision secrets; it assumes each candidate
+  already has the repo, Compose file, images and encrypted secrets.
+- It does not sync reports or logs, only the state database and listed secrets.
+- If the source is down, handover can only move control if a candidate has a
+  valid database; it cannot recover lost state.
+- If two controllers become active, Telegram returns `409`. `status` warns when
+  more than one `/healthz` is active.

@@ -123,19 +123,41 @@ The Docker daemon socket (`/var/run/docker.sock`) is mounted read-only so Backre
 
 ### Verification and disaster recovery
 
-A backup that has never been restored is an assumption, not a guarantee. The
-design for monthly restore drills, the `backrest-verify` sidecar, the metrics and
-alerts, and the recovery-kit requirements live in
-[`docs/backup-verification.md`](../../docs/backup-verification.md). The
-step-by-step clean-host rebuild procedure is in
-[`docs/disaster-recovery.md`](../../docs/disaster-recovery.md).
+A backup that has never been restored is an assumption, not a guarantee.
+`backrest-verify` performs a real restore and validation on a monthly schedule;
+see [`verify/README.md`](./verify/README.md) for its build, checks and
+troubleshooting details. The step-by-step clean-host rebuild procedure is in
+[`dr/README.md`](../../dr/README.md#clean-host-recovery-runbook).
 
-The verification schedule is monthly, on day 16 at 04:00 Europe/Madrid. It
-restores the latest Core snapshot from the local repository plus one remote
-repository (alternating between `remote-primary` and `remote-secondary`), validates the
-database dumps and configuration, and reports the result through Prometheus,
-Grafana and Telegram. It does not mount the Docker socket; container-level
-validation is reserved for the quarterly clean-room drill.
+Targets and design decisions:
+
+- **RPO:** 24 hours; logical database dumps inside a snapshot are at most
+  six hours old.
+- **RTO target:** 4–8 hours for a full recovery.
+- **Monthly verification:** day 16 at 04:00 Europe/Madrid. It restores the
+  latest Core snapshot from the local repository plus one rotating remote
+  repository (even months: first configured remote; odd months: second remote),
+  validates the restored files, database dumps and staged configuration, and
+  restores the latest HeavyData snapshot from the same remote.
+- **Isolation:** `backrest-verify` does not mount the Docker socket. Repositories
+  are mounted read-only and every Restic command uses `--no-lock`; it never writes
+  to a repository. Container-level validation is reserved for the disposable-host
+  disaster-recovery drill.
+- **Local HeavyData:** not created by design. `/srv/nextcloud_data` and the
+  local repository share the same physical disk, so a local copy adds no
+  disk-failure redundancy; the two cloud copies are the protection.
+- **Recovery kit:** an external VeraCrypt USB holds the Restic repository
+  password(s), `rclone.conf`, repository URIs and a Backrest config export.
+  `rclone.conf` is deliberately excluded from the backup itself.
+- **Coverage:** small configuration and state in Core; Nextcloud user files,
+  Minecraft and AppFlowy MinIO in HeavyData; regenerable media, ROMs, torrents,
+  database volumes (replaced by logical dumps), Prometheus/Loki history and
+  AdGuard query logs are excluded.
+- **Obsolete local repository:** `/srv/backrest_repo` is not used by the current
+  scripts or plans and can be removed once confirmed unused.
+
+The verification result is visible through Prometheus, Grafana and Telegram;
+the unified bot exposes `/verify` and `/backups` on `edge-node`.
 
 ### Staged configuration coverage
 
@@ -165,17 +187,33 @@ do not have to be mounted into the long-running container.
 
 The stack includes a `backrest-verify` sidecar that runs a real restore drill on
 day 16 of each month at 04:00 Europe/Madrid. It restores the latest Core
-snapshot from `local-repo` plus one rotating remote (`remote-primary` on
-even months, `remote-secondary` on odd months), validates the restored files, database
-dumps and staged configuration, and restores the latest HeavyData snapshot from
-the same remote.
+snapshot from the local repository plus one rotating remote, validates the
+restored files, database dumps and staged configuration, and restores the latest
+HeavyData snapshot from the same remote.
+
+Each run validates:
+
+1. `restic check --read-data-subset=10%` for every repository.
+2. Snapshot freshness (default maximum 36 h) and expected path coverage.
+3. Full `restic restore --verify` of the selected Core and HeavyData snapshots.
+4. SHA-256 manifest of the staged configuration.
+5. Gzip archives, SQLite `PRAGMA integrity_check`, PostgreSQL `pg_restore --list`
+   and dump markers for the logical database dumps.
+6. Stack `.env` files, Telegram Alertmanager config, SSH keys, host-config
+   whitelist, Compose YAML, Headscale config, Komodo environment, Vaultwarden
+   keys/config, NPM and Headscale SQLite databases, and TLS certificates.
+
+A run passes only if every mandatory check passes; missing optional files are
+reported as `skip`, never silently ignored. Failures retry after
+`BACKREST_VERIFY_RETRY_HOURS` (24 h) up to `BACKREST_VERIFY_MAX_RETRIES` (3),
+then wait for the next monthly run. The scratch directory defaults to
+`/var/tmp/backrest-verify` (outside every backup source), needs roughly 40 GiB
+free, and is cleaned after each run.
 
 - Repositories are mounted read-only and every Restic command uses `--no-lock`;
   the service never writes to a repository.
 - No Docker socket is mounted. Container-level validation is reserved for the
-  quarterly clean-room drill.
-- Scratch space defaults to `/var/tmp/backrest-verify` and is removed after each
-  run.
+  disposable-host disaster-recovery drill.
 - `GET /status` on `backrest-verify:9798` returns the JSON result and per-check
   details; `GET /metrics` exposes Prometheus metrics.
 - Reports and status live in the `backrest_verify_data` volume.
@@ -217,11 +255,18 @@ Prometheus alerts on:
 - `BackupRepoCheckFailed` — the last `restic check` for a repository failed.
 - `BackupRepoCheckStale` — no completed check in the last 40 days.
 - `BackupRepoCheckNeverRan` — a repository has no recorded check.
+- `BackupVerificationDown` — `backrest-verify` is unreachable.
+- `BackupVerificationFailed` — the last verification run failed.
+- `BackupVerificationOverdue` — no verification run in the last 35 days.
+- `BackupVerificationNeverRan` — no verification run has been recorded.
+- `BackupVerificationCompleted` — a verification run passed (info notification).
 
 The exporter also exposes `backrest_repo_last_check_timestamp_seconds`,
 `backrest_repo_last_check_failed` and
 `backrest_repo_last_check_success_timestamp_seconds` so the Telegram bot and
-Grafana can report repository check state.
+Grafana can report repository check state. `backrest-verify` exposes
+`backrest_verify_up`, `backrest_verify_success`, timestamps, check counts,
+restored bytes/files, snapshot age and read-data percentage.
 
 A repository outage normally surfaces as a failed or stale plan backup; the
 exporter's `backrest_up` metric covers the API itself being unreachable.
@@ -302,3 +347,23 @@ docker exec backrest ls -l /data/scripts
 leave `./scripts` empty even though the repository contains the files. Also
 verify `HOST_HOME_DIR` points at the real deployment user (the real value belongs
 in `/opt/dr` or the stack-local `.env`, never in this repository).
+
+### Known limitations
+
+- The monthly restore proves that the repository and data are readable and
+  consistent; it does not prove that a new host can boot the environment. That
+  is covered by the disaster-recovery drill on a disposable VM/host.
+- External state is not in the backup: Cloudflare DNS, router port forwarding,
+  domain registrar, Telegram bot identity and the physical network remain manual
+  recovery steps.
+- Floating image tags reduce reproducibility; pin critical images to versions or
+  digests where possible.
+- The homelab `.git` directory is excluded from snapshots; commit history comes
+  from GitHub.
+- Host configuration coverage is a selective whitelist; machine identity, SSH
+  host keys, router/NAT rules and the public DNS plan are intentionally not
+  restored.
+- Media, ROMs, torrents and Jellyfin metadata are intentionally excluded.
+- Database validation checks dump structure; live imports are part of the
+  disposable-host DR drill.
+- HeavyData restore speed is bounded by the local repository disk.

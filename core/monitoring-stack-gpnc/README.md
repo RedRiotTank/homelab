@@ -167,7 +167,7 @@ make open    # opens http://localhost:3000/ (Grafana)
 
 - **Grafana datasources:** `http://<host>:3000` (or your domain) → Connections → Data sources. Prometheus, Alertmanager, and Loki should all show green/working.
 - **Prometheus targets:** `http://<host>:9090/targets` → confirm `prometheus`, `alertmanager`, the local `node-exporter`/`cadvisor`, `dr-controller`, and every edge-node target you configured are all `UP`.
-- **Dashboards:** the four pre-provisioned dashboards (Node Metrics, Container Metrics, Log Search and Backup Verification) should appear automatically in Grafana without manual import. Backup Verification includes the Phase 1 **Disaster Recovery (DR)** countdown and control links.
+- **Dashboards:** the four pre-provisioned dashboards (Node Metrics, Container Metrics, Log Search and Backup Verification) should appear automatically in Grafana without manual import. Backup Verification includes the **Disaster Recovery (DR)** countdown and control links.
 
 ## Specific Notes
 
@@ -190,7 +190,7 @@ message, then restart Alertmanager.
 
 ### Repository check alerts
 
-The Backrest exporter now exposes the latest completed `restic check` per
+The Backrest exporter exposes the latest completed `restic check` per
 repository. Three rules in `configs/prometheus/alerting-rules.yml` use it:
 
 - `BackupRepoCheckFailed` (`critical`) — the last check failed.
@@ -198,22 +198,22 @@ repository. Three rules in `configs/prometheus/alerting-rules.yml` use it:
 - `BackupRepoCheckNeverRan` (`warning`) — the repository has no recorded check.
 
 These close the gap where a broken `restic check` produced no metric and no
-Telegram notification. The monthly restore drill and its own alerts are added in
-the verification phases described in
-[`docs/backup-verification.md`](../../docs/backup-verification.md).
+Telegram notification. See [`../backrest/verify/README.md`](../backrest/verify/README.md)
+and [`../backrest/README.md`](../backrest/README.md) for the monthly restore
+drill and its verification alerts.
 
-### DR control plane (Phase 1)
+### DR control plane
 
-The `dr-controller` runs on the active control-plane candidate
-(`edge-node` priority 1, `primary-node` priority 2/passive) and exposes `dr_*`
-metrics on port `8787`. Prometheus scrapes both candidates with the
-`dr-controller` job; only the active one responds. The `Backup Verification`
-dashboard contains the 2-month countdown and links to the unified bot. Phase 1
-is non-destructive and never starts a drill automatically. The candidate
-inventory and handover live in [`dr/config.example.yml`](../../dr/config.example.yml) and
-[`dr/handover/`](../../dr/handover/). See
+The `dr-controller` runs on the active control-plane candidate and exposes
+`dr_*` metrics on port `8787`. Prometheus scrapes all candidates with the
+`dr-controller` job; only the active candidate responds. The `Backup
+Verification` dashboard contains the 2-month countdown and links to the unified
+bot. The scheduler only sends reminders and never starts a drill automatically;
+destructive execution is delegated to the local `dr-executor`. The candidate
+inventory and handover live in [`dr/config.example.yml`](../../dr/config.example.yml)
+and [`dr/handover/`](../../dr/handover/). See
 [`dr/controller/README.md`](../../dr/controller/README.md) and
-[`docs/dr-design.md`](../../docs/dr-design.md).
+[`dr/README.md`](../../dr/README.md).
 
 To activate one:
 
@@ -244,23 +244,20 @@ selected by `ALERTMANAGER_CONFIG_FILE`. The `alertmanager.yml` shipped inside
 the image is not used. Full alert labels remain available in the Alertmanager
 UI and the UAR; notification messages are kept concise.
 
-### Telegram bot moved to edge-node
+### Telegram bot on edge-node
 
-The on-demand Telegram bot no longer runs in this stack. It now runs on
-`edge-node` as `dr/bot/telegram-bot.py` so it survives a primary-node DR drill.
-It keeps all existing read-only commands (`/alerts`, `/containers`, `/backups`,
-`/verify`, `/silences`, `/status`, `/help`, `/id`) and adds the DR commands
-(`/dr_status`, `/dr_plan`, `/dr_approve`, `/dr_complete`, `/dr_cancel`,
-`/dr_snooze`, `/dr_history`).
+The unified Telegram bot runs on `edge-node` as `dr/bot/telegram-bot.py` so it
+survives a primary-node DR drill. It keeps all read-only infrastructure commands
+(`/alerts`, `/containers`, `/backups`, `/verify`, `/silences`, `/status`,
+`/help`, `/id`) and provides the DR commands under `/dr`.
 
-The bot points its read-only URLs to primary-node over Tailscale
-(`<tailnet-ip>:9093`, `<tailnet-ip>:9090`, `<tailnet-ip>:9797`, `<tailnet-ip>:9798`) and
+The bot points its read-only URLs to the observability node over Tailscale and
 calls the local `dr-controller` API at `http://dr-controller:8787`. It reuses the
-same Telegram token/chat ID as this stack, encrypted with age on edge-node.
+Telegram token/chat ID configured for this stack, encrypted with age on
+`edge-node`.
 
-**Do not run the old `alertmanager-telegram-bot` container at the same time as
-the new `dr-bot`.** Only one process may call Telegram `getUpdates` for a token.
-Stop the old service before starting the new one; see
+**Do not run the former `alertmanager-telegram-bot` container at the same time
+as `dr-bot`.** Only one process may call Telegram `getUpdates` for a token. See
 [`dr/bot/README.md`](../../dr/bot/README.md) and
 [`dr/controller/README.md`](../../dr/controller/README.md).
 
