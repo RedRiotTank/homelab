@@ -1,6 +1,10 @@
 # AppFlowy Cloud
 
-A fully containerized, secure, and production-ready deployment of AppFlowy Cloud. This stack includes the core AppFlowy services, GoTrue (authentication), PostgreSQL (database), MinIO (S3-compatible storage), Redis, and an Nginx reverse proxy.
+A fully containerized, secure, and production-ready deployment of AppFlowy Cloud.
+This stack follows the upstream [AppFlowy SelfHost-Commercial](https://github.com/AppFlowy-IO/AppFlowy-SelfHost-Commercial)
+deployment layout and includes the core AppFlowy services (Cloud, Worker,
+Search, AI, Admin, MCP, Web), GoTrue (authentication), PostgreSQL (database),
+MinIO (S3-compatible storage), Redis, and an Nginx reverse proxy.
 
 ## Structure
 
@@ -8,7 +12,7 @@ A fully containerized, secure, and production-ready deployment of AppFlowy Cloud
 - **`.env.example`**: Template for required environment variables (domains, secrets, and database credentials).
 - **`nginx/`**: Directory containing Nginx configurations and SSL certificates.
 - **`docker-compose.override.yml`**: Override for injecting the Promtail/Loki monitoring stack (versioned in Git).
-- **Volumes**: Data for `postgres_data` and `minio_data` are stored in named Docker volumes and are strictly ignored by Git to prevent data leaks.
+- **Volumes**: Data for `postgres_data`, `minio_data` and `keyword_index_data` are stored in named Docker volumes and are strictly ignored by Git to prevent data leaks.
 
 ## Setup & Deployment
 
@@ -30,6 +34,10 @@ nano .env
   otherwise clients report "Disconnected from cloud".
 - Keep `APPFLOWY_DATABASE_URL`, `GOTRUE_DATABASE_URL`, and
   `APPFLOWY_WORKER_DATABASE_URL` consistent with `POSTGRES_*`.
+- Component image tags are pinned in `.env.example` to a compatible
+  AppFlowy SelfHost-Commercial release bundle. Upgrade Cloud, Worker, Search,
+  GoTrue, AI, Admin and MCP together and review the upstream release notes for
+  migration requirements first.
 
 ### 2\. Configure Local Monitoring (Optional)
 
@@ -46,9 +54,9 @@ docker compose up -d
 ## Backups & Disaster Recovery
 
 Back up both the PostgreSQL data and the MinIO bucket data, plus any bind-mounted
-configuration. Stop the stack or use database-consistent snapshots before
-copying the database files. [`core/backrest`](../../core/backrest/) is an
-optional Restic-based example.
+configuration and the keyword search index volume. Stop the stack or use
+database-consistent snapshots before copying the database files.
+[`core/backrest`](../../core/backrest/) is an optional Restic-based example.
 
 For recovery, restore the data directories before starting the containers
 again.

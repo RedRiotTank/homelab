@@ -13,6 +13,7 @@ services:
       - ${APPFLOWY_NGINX_SSL_KEY:-/opt/compose/appflowy/nginx/ssl/private_key.key}:/etc/nginx/ssl/private_key.key:ro
     networks:
       - default
+      - mcp_proxy
 
   minio:
     restart: on-failure
@@ -77,14 +78,17 @@ services:
       timeout: 5s
       retries: 12
       start_period: 40s
-    image: appflowyinc/gotrue:${GOTRUE_VERSION:-latest}
+    image: appflowyinc/gotrue:${GOTRUE_VERSION:-0.23.2}
     environment:
       - GOTRUE_ADMIN_EMAIL=${GOTRUE_ADMIN_EMAIL}
       - GOTRUE_ADMIN_PASSWORD=${GOTRUE_ADMIN_PASSWORD}
+      - GOTRUE_API_REQUEST_ID_HEADER=X-Request-Id
+      - GOTRUE_CORS_ALLOWED_HEADERS=X-Request-Id${GOTRUE_CORS_ALLOWED_HEADERS:+,}${GOTRUE_CORS_ALLOWED_HEADERS:-}
       - GOTRUE_DISABLE_SIGNUP=${GOTRUE_DISABLE_SIGNUP:-true}
       - GOTRUE_SITE_URL=appflowy-flutter://
       - GOTRUE_URI_ALLOW_LIST=**
       - GOTRUE_JWT_SECRET=${GOTRUE_JWT_SECRET}
+      - GOTRUE_JWT_AUD=${GOTRUE_JWT_AUD:-}
       - GOTRUE_JWT_EXP=${GOTRUE_JWT_EXP}
       - GOTRUE_JWT_ADMIN_GROUP_NAME=supabase_admin
       - GOTRUE_DB_DRIVER=postgres
@@ -118,6 +122,12 @@ services:
       - GOTRUE_EXTERNAL_DISCORD_REDIRECT_URI=${GOTRUE_EXTERNAL_DISCORD_REDIRECT_URI}
       - GOTRUE_SAML_ENABLED=${GOTRUE_SAML_ENABLED}
       - GOTRUE_SAML_PRIVATE_KEY=${GOTRUE_SAML_PRIVATE_KEY}
+      - GOTRUE_TOKEN_EXCHANGE_TENANT_ID=${GOTRUE_TOKEN_EXCHANGE_TENANT_ID:-}
+      - GOTRUE_TOKEN_EXCHANGE_PROVIDER=${GOTRUE_TOKEN_EXCHANGE_PROVIDER:-}
+      - GOTRUE_TOKEN_EXCHANGE_CLIENTS=${GOTRUE_TOKEN_EXCHANGE_CLIENTS:-}
+      - GOTRUE_TOKEN_EXCHANGE_SIGNING_KEYS=${GOTRUE_TOKEN_EXCHANGE_SIGNING_KEYS:-}
+      - GOTRUE_TOKEN_EXCHANGE_RATE_LIMIT=${GOTRUE_TOKEN_EXCHANGE_RATE_LIMIT:-150}
+      - GOTRUE_TOKEN_EXCHANGE_MAX_CONCURRENT=${GOTRUE_TOKEN_EXCHANGE_MAX_CONCURRENT:-8}
     networks:
       - default
 
@@ -126,13 +136,13 @@ services:
     cpus: 2
     mem_limit: 2g
     environment:
+      - APPFLOWY_OUTBOUND_OFF=${APPFLOWY_OUTBOUND_OFF:-false}
       - RUST_LOG=${RUST_LOG:-info}
       - APPFLOWY_ENVIRONMENT=production
       - APPFLOWY_DATABASE_URL=${APPFLOWY_DATABASE_URL}
       - APPFLOWY_REDIS_URI=${APPFLOWY_REDIS_URI}
       - APPFLOWY_GOTRUE_JWT_SECRET=${GOTRUE_JWT_SECRET}
-      - APPFLOWY_GOTRUE_BASE_URL=http://gotrue:9999
-      - APPFLOWY_S3_CREATE_BUCKET=${APPFLOWY_S3_CREATE_BUCKET}
+      - APPFLOWY_GOTRUE_BASE_URL=${APPFLOWY_GOTRUE_BASE_URL:-http://gotrue:9999}
       - APPFLOWY_S3_USE_MINIO=${APPFLOWY_S3_USE_MINIO}
       - APPFLOWY_S3_MINIO_URL=${APPFLOWY_S3_MINIO_URL}
       - APPFLOWY_S3_ACCESS_KEY=${APPFLOWY_S3_ACCESS_KEY}
@@ -151,17 +161,25 @@ services:
       - AI_SERVER_HOST=${AI_SERVER_HOST}
       - AI_SERVER_PORT=${AI_SERVER_PORT}
       - AI_OPENAI_API_KEY=${AI_OPENAI_API_KEY}
-      - APPFLOWY_WEB_URL=${APPFLOWY_WEB_URL}
+      - APPFLOWY_WEB_URL=${APPFLOWY_WEB_URL:-${APPFLOWY_BASE_URL}}
       - APPFLOWY_BASE_URL=${APPFLOWY_BASE_URL}
+      - APPFLOWY_MCP_BASE_URL=${APPFLOWY_MCP_BASE_URL-${APPFLOWY_BASE_URL}}
+      - APPFLOWY_MCP_ALLOWED_EMAIL_DOMAINS=${APPFLOWY_MCP_ALLOWED_EMAIL_DOMAINS:-}
+      - APPFLOWY_MCP_ALLOWED_EMAILS=${APPFLOWY_MCP_ALLOWED_EMAILS:-}
+      - APPFLOWY_MCP_OAUTH_IP_RATE_LIMIT_PER_MINUTE=${APPFLOWY_MCP_OAUTH_IP_RATE_LIMIT_PER_MINUTE:-}
+      - APPFLOWY_AUDIT_ENABLE=${APPFLOWY_AUDIT_ENABLE:-}
+      - APPFLOWY_TOKEN_EXCHANGE_ISSUER=${APPFLOWY_TOKEN_EXCHANGE_ISSUER:-}
+      - APPFLOWY_TOKEN_EXCHANGE_AUDIENCE=${APPFLOWY_TOKEN_EXCHANGE_AUDIENCE:-}
       - ASSEMBLYAI_API_KEY=${ASSEMBLYAI_API_KEY}
       - ASSEMBLYAI_API_BASE=${ASSEMBLYAI_API_BASE}
       - ASSEMBLYAI_STREAMING_API_BASE=${ASSEMBLYAI_STREAMING_API_BASE}
-      - APPFLOWY_SEARCH_SERVICE_URL=${APPFLOWY_SEARCH_SERVICE_URL:-http://appflowy_search:4002}
+      - APPFLOWY_SEARCH_ENABLED=true
+      - APPFLOWY_SEARCH_SERVICE_URL=${APPFLOWY_SEARCH_SERVICE_URL-http://appflowy_search:4002}
       - APPFLOWY_SEARCH_REQUEST_TIMEOUT_SECS=${APPFLOWY_SEARCH_REQUEST_TIMEOUT_SECS:-10}
-      - AI_ENABLED=false
+      - AI_ENABLED=${AI_ENABLED:-false}
       - SIGNUP_WHITELIST_ENABLED=${SIGNUP_WHITELIST_ENABLED:-false}
       - GUEST_INVITES_REQUIRE_ADMIN_APPROVAL=${GUEST_INVITES_REQUIRE_ADMIN_APPROVAL:-false}
-    image: appflowyinc/appflowy_cloud:${APPFLOWY_CLOUD_VERSION:-latest}
+    image: appflowyinc/appflowy_cloud:${APPFLOWY_CLOUD_VERSION:-0.23.3}
     healthcheck:
       test: "curl --fail http://127.0.0.1:8000/api/health || exit 1"
       interval: 5s
@@ -173,16 +191,76 @@ services:
     networks:
       - default
 
+  admin_frontend:
+    restart: on-failure
+    cpus: 0.5
+    mem_limit: 512m
+    image: appflowyinc/admin_frontend:${APPFLOWY_ADMIN_FRONTEND_VERSION:-0.23.3}
+    environment:
+      - APPFLOWY_GOTRUE_BASE_URL=${APPFLOWY_GOTRUE_BASE_URL:-http://gotrue:9999}
+      - APPFLOWY_BASE_URL=${APPFLOWY_BASE_URL:-http://localhost}
+      - ADMIN_FRONTEND_APPFLOWY_CLOUD_URL=${ADMIN_FRONTEND_APPFLOWY_CLOUD_URL:-http://appflowy_cloud:8000}
+    depends_on:
+      gotrue:
+        condition: service_healthy
+      appflowy_cloud:
+        condition: service_healthy
+    networks:
+      - default
+
+  ai:
+    restart: on-failure
+    cpus: 1
+    mem_limit: 1g
+    image: appflowyinc/appflowy_ai:${APPFLOWY_AI_VERSION:-0.23.3}
+    environment:
+      - APPFLOWY_OUTBOUND_OFF=${APPFLOWY_OUTBOUND_OFF:-false}
+      - AI_SERVER_PORT=${AI_SERVER_PORT}
+      - AI_ENABLED=${AI_ENABLED:-false}
+      - OPENAI_API_KEY=${AI_OPENAI_API_KEY}
+      - DEFAULT_AI_MODEL=gpt-4.1-mini
+      - DEFAULT_AI_COMPLETION_MODEL=gpt-4.1-mini
+      - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY:-}
+      - AZURE_OPENAI_ENDPOINT=${AZURE_OPENAI_ENDPOINT:-}
+      - AZURE_OPENAI_API_VERSION=${AZURE_OPENAI_API_VERSION:-}
+      - APPFLOWY_S3_ACCESS_KEY=${APPFLOWY_S3_ACCESS_KEY}
+      - APPFLOWY_S3_SECRET_KEY=${APPFLOWY_S3_SECRET_KEY}
+      - APPFLOWY_S3_REGION=${APPFLOWY_S3_REGION}
+      - AI_DATABASE_URL=${APPFLOWY_DATABASE_URL}
+      - AI_USE_MINIO=${APPFLOWY_S3_USE_MINIO}
+      - AI_MINIO_URL=${APPFLOWY_S3_MINIO_URL}
+      - AI_APPFLOWY_HOST=${APPFLOWY_BASE_URL}
+      - APPFLOWY_WEB_URL=${APPFLOWY_WEB_URL:-${APPFLOWY_BASE_URL}}
+      - APPFLOWY_SEARCH_SERVICE_URL=${APPFLOWY_SEARCH_SERVICE_URL-http://appflowy_search:4002}
+      - APPFLOWY_AI_MCP_URL=http://appflowy_mcp:8002/mcp
+      - APPFLOWY_AI_MCP_CLIENT_SECRET=${APPFLOWY_AI_MCP_CLIENT_SECRET:-}
+      - APPFLOWY_GOTRUE_JWT_SECRET=${GOTRUE_JWT_SECRET}
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:5001/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      appflowy_cloud:
+        condition: service_healthy
+    networks:
+      - default
+
   appflowy_worker:
     restart: on-failure
     cpus: 1
     mem_limit: 1g
-    image: appflowyinc/appflowy_worker:${APPFLOWY_WORKER_VERSION:-latest}
+    image: appflowyinc/appflowy_worker:${APPFLOWY_WORKER_VERSION:-0.23.3}
     environment:
+      - APPFLOWY_OUTBOUND_OFF=${APPFLOWY_OUTBOUND_OFF:-false}
       - RUST_LOG=${RUST_LOG:-info}
       - APPFLOWY_ENVIRONMENT=production
-      - APPFLOWY_WORKER_REDIS_URL=${APPFLOWY_WORKER_REDIS_URL:-redis://redis:6379}
       - APPFLOWY_WORKER_ENVIRONMENT=production
+      - AI_ENABLED=${AI_ENABLED:-false}
+      - APPFLOWY_WORKER_REDIS_URL=${APPFLOWY_WORKER_REDIS_URL:-redis://redis:6379}
       - APPFLOWY_WORKER_DATABASE_URL=${APPFLOWY_WORKER_DATABASE_URL}
       - APPFLOWY_WORKER_DATABASE_NAME=${APPFLOWY_WORKER_DATABASE_NAME}
       - APPFLOWY_WORKER_IMPORT_TICK_INTERVAL=30
@@ -206,11 +284,125 @@ services:
     networks:
       - default
 
+  appflowy_search:
+    restart: on-failure
+    cpus: 1
+    mem_limit: 1g
+    image: appflowyinc/appflowy_search:${APPFLOWY_SEARCH_VERSION:-0.23.3}
+    environment:
+      - APPFLOWY_OUTBOUND_OFF=${APPFLOWY_OUTBOUND_OFF:-false}
+      - RUST_LOG=${RUST_LOG:-info}
+      - APPFLOWY_SEARCH_HOST=${APPFLOWY_SEARCH_HOST:-[::]}
+      - APPFLOWY_SEARCH_PORT=${APPFLOWY_SEARCH_PORT:-4002}
+      - APPFLOWY_SEARCH_DATABASE_URL=${APPFLOWY_DATABASE_URL}
+      - AI_ENABLED=${AI_ENABLED:-false}
+      - APPFLOWY_WEB_URL=${APPFLOWY_WEB_URL:-${APPFLOWY_BASE_URL}}
+      - AI_OPENAI_API_KEY=${AI_OPENAI_API_KEY}
+      - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY:-}
+      - AZURE_OPENAI_ENDPOINT=${AZURE_OPENAI_ENDPOINT:-}
+      - AZURE_OPENAI_API_VERSION=${AZURE_OPENAI_API_VERSION:-}
+      - APPFLOWY_S3_USE_MINIO=${APPFLOWY_S3_USE_MINIO}
+      - APPFLOWY_S3_MINIO_URL=${APPFLOWY_S3_MINIO_URL}
+      - APPFLOWY_S3_ACCESS_KEY=${APPFLOWY_S3_ACCESS_KEY}
+      - APPFLOWY_S3_SECRET_KEY=${APPFLOWY_S3_SECRET_KEY}
+      - APPFLOWY_S3_REGION=${APPFLOWY_S3_REGION}
+      - APPFLOWY_BACKGROUND_INDEXER_ENABLED=true
+      - APPFLOWY_KEYWORD_SEARCH_ENABLED=${APPFLOWY_KEYWORD_SEARCH_ENABLED:-true}
+      - APPFLOWY_KEYWORD_WORKER_ENABLED=true
+      - APPFLOWY_KEYWORD_INDEX_MAP_SIZE_BYTES=${APPFLOWY_KEYWORD_INDEX_MAP_SIZE_BYTES:-2147483648}
+      - APPFLOWY_GOTRUE_JWT_SECRET=${GOTRUE_JWT_SECRET}
+    volumes:
+      - keyword_index_data:/var/lib/appflowy/keyword_index
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/$${APPFLOWY_SEARCH_PORT:-4002}
+          printf 'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r _ status _ <&3
+          [ "$$status" = 200 ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      appflowy_cloud:
+        condition: service_healthy
+    networks:
+      - default
+
+  appflowy_mcp:
+    restart: on-failure
+    cpus: 0.5
+    mem_limit: 512m
+    stop_grace_period: 90s
+    image: appflowyinc/appflowy_mcp:${APPFLOWY_MCP_VERSION:-0.23.3}
+    environment:
+      - APPFLOWY_OUTBOUND_OFF=${APPFLOWY_OUTBOUND_OFF:-false}
+      - RUST_LOG=${RUST_LOG:-info}
+      - APPFLOWY_APPLICATION_HOST=[::]
+      - APPFLOWY_APPLICATION_PORT=8002
+      - APPFLOWY_AI_MCP_CLIENT_SECRET=${APPFLOWY_AI_MCP_CLIENT_SECRET:-}
+      - APPFLOWY_MCP_BASE_URL=${APPFLOWY_MCP_BASE_URL-${APPFLOWY_BASE_URL}}
+      - APPFLOWY_BASE_URL=${APPFLOWY_BASE_URL}
+      - APPFLOWY_WEB_URL=${APPFLOWY_WEB_URL:-${APPFLOWY_BASE_URL}}
+      - MCP_ALLOWED_CLIENT_IDS=${MCP_ALLOWED_CLIENT_IDS:-}
+      - MCP_ALLOWED_REDIRECT_HOSTS=${MCP_ALLOWED_REDIRECT_HOSTS:-}
+      - APPFLOWY_MCP_ALLOWED_EMAIL_DOMAINS=${APPFLOWY_MCP_ALLOWED_EMAIL_DOMAINS:-}
+      - APPFLOWY_MCP_ALLOWED_EMAILS=${APPFLOWY_MCP_ALLOWED_EMAILS:-}
+      - APPFLOWY_MCP_OAUTH_IP_RATE_LIMIT_PER_MINUTE=${APPFLOWY_MCP_OAUTH_IP_RATE_LIMIT_PER_MINUTE:-}
+      - APPFLOWY_MCP_TRUSTED_PROXY_CIDRS=${APPFLOWY_MCP_TRUSTED_PROXY_CIDRS-${APPFLOWY_MCP_PROXY_SUBNET:-172.31.255.0/28}}
+      - APPFLOWY_MCP_OUTER_PROXY_CIDRS=${APPFLOWY_MCP_OUTER_PROXY_CIDRS:-}
+      - APPFLOWY_MCP_OPENAI_APPS_CHALLENGE=${APPFLOWY_MCP_OPENAI_APPS_CHALLENGE:-}
+      - APPFLOWY_MCP_PRIVACY_POLICY_URL=${APPFLOWY_MCP_PRIVACY_POLICY_URL:-}
+      - APPFLOWY_MCP_TERMS_OF_SERVICE_URL=${APPFLOWY_MCP_TERMS_OF_SERVICE_URL:-}
+      - APPFLOWY_CORS_ALLOWED_ORIGINS=${APPFLOWY_CORS_ALLOWED_ORIGINS:-${APPFLOWY_WEB_URL:-${APPFLOWY_BASE_URL}}}
+      - APPFLOWY_AUDIT_ENABLE=${APPFLOWY_AUDIT_ENABLE:-}
+      - APPFLOWY_GOTRUE_JWT_SECRET=${GOTRUE_JWT_SECRET}
+      - APPFLOWY_GOTRUE_BASE_URL=${APPFLOWY_GOTRUE_BASE_URL:-http://gotrue:9999}
+      - APPFLOWY_GOTRUE_EXPECTED_AUDIENCES=${GOTRUE_JWT_AUD:-""}
+      - APPFLOWY_DATABASE_URL=${APPFLOWY_DATABASE_URL}
+      - APPFLOWY_DATABASE_MAX_CONNECTIONS=${APPFLOWY_MCP_DATABASE_MAX_CONNECTIONS:-8}
+      - APPFLOWY_DATABASE_MIN_CONNECTIONS=${APPFLOWY_MCP_DATABASE_MIN_CONNECTIONS:-1}
+      - APPFLOWY_MCP_MAX_IN_FLIGHT=${APPFLOWY_MCP_MAX_IN_FLIGHT:-128}
+      - APPFLOWY_MCP_MAX_BODY_BYTES=${APPFLOWY_MCP_MAX_BODY_BYTES:-1048576}
+      - APPFLOWY_S3_USE_MINIO=${APPFLOWY_S3_USE_MINIO}
+      - APPFLOWY_S3_MINIO_URL=${APPFLOWY_S3_MINIO_URL}
+      - APPFLOWY_S3_ACCESS_KEY=${APPFLOWY_S3_ACCESS_KEY}
+      - APPFLOWY_S3_SECRET_KEY=${APPFLOWY_S3_SECRET_KEY}
+      - APPFLOWY_S3_REGION=${APPFLOWY_S3_REGION}
+      - APPFLOWY_S3_PRESIGNED_URL_ENDPOINT=${APPFLOWY_S3_PRESIGNED_URL_ENDPOINT}
+      - APPFLOWY_COLLAB_S3_THRESHOLD=${APPFLOWY_COLLAB_S3_THRESHOLD:-8000}
+      - APPFLOWY_SEARCH_SERVICE_URL=${APPFLOWY_SEARCH_SERVICE_URL-http://appflowy_search:4002}
+      - APPFLOWY_SEARCH_REQUEST_TIMEOUT_SECS=${APPFLOWY_SEARCH_REQUEST_TIMEOUT_SECS:-10}
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8002/api/ready" ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      gotrue:
+        condition: service_healthy
+      appflowy_cloud:
+        condition: service_healthy
+    networks:
+      - default
+      - mcp_proxy
+
   appflowy_web:
     restart: on-failure
     cpus: 0.5
     mem_limit: 256m
-    image: appflowyinc/appflowy_web:${APPFLOWY_WEB_VERSION:-latest}
+    image: appflowyinc/appflowy_web:${APPFLOWY_WEB_VERSION:-0.22.14}
     depends_on:
       appflowy_cloud:
         condition: service_healthy
@@ -218,8 +410,17 @@ services:
       - APPFLOWY_BASE_URL=${APPFLOWY_BASE_URL}
       - APPFLOWY_GOTRUE_BASE_URL=${APPFLOWY_BASE_URL}/gotrue
       - APPFLOWY_WS_BASE_URL=${APPFLOWY_WEBSOCKET_BASE_URL}
+      - APPFLOWY_MCP_BASE_URL=${APPFLOWY_MCP_BASE_URL-${APPFLOWY_BASE_URL}}
     networks:
       - default
+
+networks:
+  default: {}
+  mcp_proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${APPFLOWY_MCP_PROXY_SUBNET:-172.31.255.0/28}
 
 volumes:
   postgres_data:
@@ -228,3 +429,5 @@ volumes:
   minio_data:
     name: appflowy_minio_data
     external: true
+  keyword_index_data:
+    name: appflowy_keyword_index_data

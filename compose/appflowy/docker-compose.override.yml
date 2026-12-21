@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   nginx:
     container_name: appflowy_nginx
@@ -45,7 +43,35 @@ services:
       logging_jobname: "appflowy-logs"
       logging: "promtail"
 
+  admin_frontend:
+    networks:
+      - monitoring
+    labels:
+      logging_jobname: "appflowy-logs"
+      logging: "promtail"
+
+  ai:
+    networks:
+      - monitoring
+    labels:
+      logging_jobname: "appflowy-logs"
+      logging: "promtail"
+
   appflowy_worker:
+    networks:
+      - monitoring
+    labels:
+      logging_jobname: "appflowy-logs"
+      logging: "promtail"
+
+  appflowy_search:
+    networks:
+      - monitoring
+    labels:
+      logging_jobname: "appflowy-logs"
+      logging: "promtail"
+
+  appflowy_mcp:
     networks:
       - monitoring
     labels:
