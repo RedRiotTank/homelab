@@ -1,0 +1,39 @@
+services:
+  fiscus:
+    build:
+      context: https://github.com/RedRiotTank/Fiscus.git#main
+      dockerfile: Dockerfile
+    image: ${FISCUS_IMAGE:-fiscus:local}
+    container_name: ${FISCUS_CONTAINER_NAME:-fiscus}
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 512m
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - FISCUS_SERVER_ADDRESS=:8080
+      - FISCUS_DATABASE_PATH=/data/fiscus.db
+    ports:
+      - "${FISCUS_PORT:-127.0.0.1:8080}:8080"
+    volumes:
+      - fiscus_data:/data
+      # Enable Banking private key (adjust the host path and uncomment):
+      # - ./secrets/enablebanking.pem:/run/secrets/enablebanking.pem:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - fiscus_internal
+
+volumes:
+  fiscus_data:
+    name: fiscus_data
+
+networks:
+  fiscus_internal:
+    name: fiscus_internal

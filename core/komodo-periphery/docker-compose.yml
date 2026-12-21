@@ -1,6 +1,6 @@
 services:
   komodo-periphery:
-    image: ghcr.io/moghtech/komodo-periphery:${KOMODO_VERSION:-latest}
+    image: ghcr.io/moghtech/komodo-periphery:${KOMODO_VERSION:-v1.19.5}
     cpus: 0.5
     mem_limit: 512m
     container_name: komodo-periphery

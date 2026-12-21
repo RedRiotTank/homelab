@@ -1,0 +1,16 @@
+services:
+  fiscus:
+    networks:
+      - fiscus_internal
+      - proxy_net
+      - monitoring_net
+    labels:
+      logging_jobname: "fiscus"
+      logging: "promtail"
+
+networks:
+  proxy_net:
+    external: true
+  monitoring_net:
+    external: true
+    name: monitoring

@@ -77,8 +77,9 @@ runtime. No contienen secretos.
 
 - `images/manifest.example.yml` y `images/README.md`: export cifrado de imágenes
   locales con `docker save`.
-- `compose/fiscus-demo`, `compose/portfolio` y `compose/pseudorandom`: stacks
-  parametrizados; las imágenes locales se cargan desde `/opt/dr/images/cache`.
+- Los stacks Files on Host `/opt/compose/fiscus-demo`, `/opt/compose/portfolio`
+  y `/opt/compose/pseudorandomometricsequencesapi` permanecen fuera de Git;
+  las imágenes locales se cargan desde `/opt/dr/images/cache`.
 - `controller/drctl`: `images export/load` y `stage --dry-run/--keep/--cleanup`.
 - El perfil real de nodo vive en `/opt/dr/nodes/<node>.yml`; no se commitea.
 

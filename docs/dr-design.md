@@ -52,7 +52,7 @@ Decisiones principales:
 | DR-004 | AdGuard estable en `edge-node` (`10.0.0.11`), reglas CIDR, `nameservers.global` de Headscale a `100.64.0.11`, PC con DNS `.156` + `1.1.1.1`. | Aprobado |
 | DR-005 | Repositorio autoritativo por defecto: `remote-primary`; snapshot más reciente con edad < 36 h; backup fresco solo manual. | Aprobado |
 | DR-006 | Perfiles `drill-core` (por defecto), `standard`, `full` y `recover`. `drill-core` excluye HeavyData y regenerables. | Aprobado |
-| DR-007 | Imágenes locales `:local` se exportan cifradas en el backup; `fiscus-demo` y stacks sueltos de `/opt/compose` se migran a Git. | Aprobado |
+| DR-007 | Imágenes locales `:local` se exportan cifradas en el backup; `fiscus-demo`, `portfolio` y `pseudorandomometricsequencesapi` permanecen en `/opt/compose` como stacks Files on Host; `compose/fiscus` queda en Git sin registrar en Komodo hasta estar terminado. | Aprobado |
 | DR-008 | Bot existente unificado como `dr-bot`: mismo token/chat, comandos actuales + DR; usuario autorizado `123456789`; aprobación de una persona con confirmación tipada. | Aprobado |
 | DR-009 | Cadencia de 2 meses; recordatorios T-14, T-7, T-1 y cada 3 días si está vencido; ventana de validación 72 h. | Aprobado |
 | DR-010 | Grafana muestra cuenta atrás y enlaces al bot/API; no se incrustan tokens de larga duración en paneles. | Aprobado |
@@ -322,9 +322,10 @@ Preflight mínimo:
 | `recover` | Según incidente | Según RPO | Según servicio | Catástrofe real; sin rollback. |
 
 `drill-core` restaura configuración, volúmenes pequeños, dumps de DB y arranca
-todos los stacks representados en Git. `fiscus-demo`, `portfolio` y
-`pseudorandom` quedan fuera del perfil hasta que se migren a Git y se exporten
-sus imágenes; la matriz de cobertura los marca como gap. También omite:
+todos los stacks representados en Git. Los stacks Files on Host de
+`/opt/compose` (`fiscus-demo`, `portfolio` y `pseudorandomometricsequencesapi`)
+quedan fuera del perfil hasta que se exporten sus imágenes; la matriz de
+cobertura los marca como gap. También omite:
 
 - `/srv/nextcloud_data`.
 - `/opt/minecraft_servers`.
@@ -737,7 +738,7 @@ desplegada todavía y no incluye acciones destructivas de restore/cutover.
 | Router manual | El drill no es 100% desatendido. | Confirmación Telegram; estado `WAITING_ROUTER_CONFIRMATION`; runbook. |
 | AdGuard en control-node es dependencia | Si control-node cae, la LAN pierde DNS. | `1.1.1.1` secundario en el PC; Fase 5 witness/DNS secundario. |
 | Imágenes locales | Un host limpio no puede pullear `fiscus-demo`, `pseudorandom`, `kitsunarr`, `backrest-verify`, `portfolio`. | `docker save` cifrado o registry; manifiesto de imágenes. |
-| Stacks fuera de Git | `fiscus-demo` solo en `/opt/stacks`; `portfolio`/`pseudorandom` en `/opt/compose`. | Migrar a Git antes de Fase 2; validar en preflight. |
+| Stacks fuera de Git | `fiscus-demo`, `portfolio` y `pseudorandomometricsequencesapi` viven en `/opt/compose` como Files on Host. | Se mantienen fuera de Git por decisión explícita; respaldar `/opt/compose` y validar en preflight. |
 | Cobertura de control-node | Solo Jellyfin config 3.4 GB; no hay backup completo del nodo. | Fase 5: backup de `/opt/core`, `/opt/compose`, systemd y agentes. |
 | Servicios de host | Samba, MariaDB, PM2, rclone, cron no están en el foco Docker. | Matriz de cobertura; decidir Fase 6. |
 | Drift de imágenes | `latest` puede cambiar entre backups. | Pinning/digests y manifiesto. |
